@@ -806,14 +806,18 @@ impl Row {
             },
             // The fuzzer always knows the length; a player may not, and then
             // production asks the alternatives, the conservative path.
-            Outcome::Found(red)
-                if !ready_without_alternatives(
+            Outcome::Found(red) if !confirms_song(&red.raw, title, artist) => {
+                // Production asks LRCLIB first: when it confirms the song and
+                // the words match, lrc.red's result is shown without Unison.
+                if lrclib_confirms(
                     &red.raw,
+                    &Ok::<_, String>(lrclib_raw.clone()),
                     title,
                     artist,
                     Some(query.duration_ms),
-                ) =>
-            {
+                ) {
+                    return lrc_red.clone();
+                }
                 let beats = match (alternative, &unison_raw, &lrclib_raw) {
                     (Some(Alternative::Unison), Some(other), _) => {
                         unison_beats(&red.raw, other, artist)
@@ -1715,7 +1719,7 @@ mod offline {
     }
 
     #[test]
-    fn the_app_answer_uses_the_same_cross_script_gate_as_the_lookup() {
+    fn the_app_answer_uses_the_same_confirmation_as_the_lookup() {
         let song = song("jp-kanji", "Lemon", "米津玄師", 256_116);
         let query = Query {
             song: 0,
@@ -1736,13 +1740,17 @@ mod offline {
         unison.artist_name = "米津玄師".to_string();
         unison.word_timed = true;
         let unison = Outcome::Found(Box::new(analyze(&song, &unison)));
+        let mut lrclib = result("Lemon", 256, vec![line(1_000, "夢ならば", None)]);
+        lrclib.artist_name = "米津玄師".to_string();
+        let lrclib = Outcome::Found(Box::new(analyze(&song, &lrclib)));
         let lrc_red = Outcome::Found(Box::new(analyze(&song, &red)));
 
-        // Word-timed and the right length: lrc.red's answer is shown as it is.
-        let chosen = Row::choose(&query, &lrc_red, &unison, &Outcome::Miss);
+        // LRCLIB confirms the song with the same words: lrc.red is shown.
+        let chosen = Row::choose(&query, &lrc_red, &unison, &lrclib);
         assert!(matches!(&chosen, Outcome::Found(found) if found.track == "Lemon"));
 
-        // Line-timed: the word-timed alternative is still preferred.
+        // Without LRCLIB's confirmation, the old selection still applies: a
+        // line-timed result yields to the word-timed alternative.
         let mut line_timed = red;
         line_timed.word_timed = false;
         let lrc_red = Outcome::Found(Box::new(analyze(&song, &line_timed)));
