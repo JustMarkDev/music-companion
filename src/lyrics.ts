@@ -450,7 +450,7 @@ function excessCharacters(left: string[], right: string[]) {
   return Math.max(excessLeft, excessRight);
 }
 
-/** Edit distance of two texts, stopping as soon as it is known to exceed `limit`. */
+/** Edit distance of two texts, or `limit + 1` once it is known to exceed `limit`. */
 function editDistance(left: string[], right: string[], limit: number) {
   // The typed arrays hold the shorter text, so they are as short as possible.
   const [rows, columns] = left.length <= right.length ? [right, left] : [left, right];
@@ -494,9 +494,11 @@ export function isRedundantTranslation(
   translation: string,
   originalText: string = displayedText,
 ) {
-  if (foldLineText(displayedText) === foldLineText(translation)) return true;
-  const foldedOriginal = foldLineText(originalText);
+  const foldedDisplayed = foldLineText(displayedText);
   const foldedTranslation = foldLineText(translation);
+  if (foldedDisplayed === foldedTranslation) return true;
+  const foldedOriginal =
+    originalText === displayedText ? foldedDisplayed : foldLineText(originalText);
   if (
     foldedOriginal.length < REDUNDANT_TRANSLATION_MIN_FOLDED_LENGTH ||
     foldedTranslation.length < REDUNDANT_TRANSLATION_MIN_FOLDED_LENGTH
