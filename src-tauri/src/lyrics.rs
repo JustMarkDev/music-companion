@@ -120,10 +120,28 @@ pub async fn fetch_lyrics(
             // playing one (another script, another band's cover of a title).
             // Unison and LRCLIB list artists the way players do, so they are asked
             // too, and theirs are shown when they are other lyrics than lrc.red's.
-            Ok(Some(lyrics))
-                if !ready_without_alternatives(&lyrics, title, artist, duration_ms) =>
-            {
-                let (unison, lrclib) = tokio::join!(unison(), lrclib());
+            // LRCLIB is awaited first: when it confirms the playing song and has
+            // the same words, lrc.red's result needs no further check.
+            Ok(Some(lyrics)) if !confirms_song(&lyrics, title, artist) => {
+                let mut unison_result = None;
+                let mut unison = std::pin::pin!(unison());
+                let mut lrclib = std::pin::pin!(lrclib());
+                let lrclib_result = loop {
+                    tokio::select! {
+                        result = &mut lrclib => break result,
+                        result = &mut unison, if unison_result.is_none() => {
+                            unison_result = Some(result);
+                        }
+                    }
+                };
+                if lrclib_confirms(&lyrics, &lrclib_result, title, artist, duration_ms) {
+                    return Ok(Some(lyrics));
+                }
+                let unison_result = match unison_result {
+                    Some(result) => result,
+                    None => (&mut unison).await,
+                };
+                let (unison, lrclib) = (unison_result, lrclib_result);
                 let (unison, lrclib) = (unison.ok().flatten(), lrclib.ok().flatten());
                 let other =
                     match better_alternative(unison.as_ref(), lrclib.as_ref(), title, artist) {
@@ -157,46 +175,6 @@ pub async fn fetch_lyrics(
 /// known to be that song and not one that only has its length, or its title and
 /// another artist, or its artist and a title in another script.
 fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
-    confirms_song_with_credit(lyrics, title, artist, None, false)
-}
-
-/// True when the lyrics' exact title also confirms a credit written in another
-/// script, from the script the lyrics themselves are written in and from the
-/// recording's length. Only the measured direction counts, an artist written in
-/// another script (米津玄師 for "Kenshi Yonezu"): the opposite one is not measured
-/// and adds almost no information, since nearly all pop lyrics are Latin-script.
-fn confirms_song_in_another_script(
-    lyrics: &LyricsResult,
-    title: &str,
-    artist: &str,
-    duration_ms: Option<u64>,
-) -> bool {
-    confirms_song_with_credit(lyrics, title, artist, duration_ms, true)
-}
-
-/// True when the result is already good enough to show without asking the other
-/// providers: it is confirmed, or it times individual words, its credit in
-/// another script matches the lyrics' script, and its length matches the playing
-/// recording. A line-timed result still asks them, so a word-timed alternative
-/// can replace it.
-fn ready_without_alternatives(
-    lyrics: &LyricsResult,
-    title: &str,
-    artist: &str,
-    duration_ms: Option<u64>,
-) -> bool {
-    confirms_song(lyrics, title, artist)
-        || (lyrics.word_timed
-            && confirms_song_in_another_script(lyrics, title, artist, duration_ms))
-}
-
-fn confirms_song_with_credit(
-    lyrics: &LyricsResult,
-    title: &str,
-    artist: &str,
-    duration_ms: Option<u64>,
-    allow_another_script: bool,
-) -> bool {
     let candidate = Candidate {
         track_name: Some(lyrics.track_name.clone()),
         artist_name: Some(lyrics.artist_name.clone()),
@@ -218,19 +196,34 @@ fn confirms_song_with_credit(
             })
             .flatten(),
     );
-    let lyrics_script = allow_another_script
-        .then(|| mostly_non_latin(&lyrics_text(lyrics)))
-        .flatten();
     asked.into_iter().any(|(title, artist)| {
         let artist = normalize(&artist);
         let title = canonical_title(&title, &artist);
         !artist.is_empty()
             && track_title_score(&candidate, &title, &artist) == 4
-            && (!artist_unverified(&candidate, &artist)
-                || (allow_another_script
-                    && same_recording_length(lyrics, duration_ms)
-                    && credit_in_another_script(&candidate, &artist, lyrics_script)))
+            && !artist_unverified(&candidate, &artist)
     })
+}
+
+/// True when LRCLIB independently confirms the playing song and its lyrics are
+/// the same words as lrc.red's word-timed result. Its artist credit is compared
+/// directly, so this does not trust one that cannot be verified, and the shared
+/// length keeps a cover from passing for the recording.
+fn lrclib_confirms(
+    red: &LyricsResult,
+    lrclib: &Lookup,
+    title: &str,
+    artist: &str,
+    duration_ms: Option<u64>,
+) -> bool {
+    let Ok(Some(other)) = lrclib else {
+        return false;
+    };
+    red.word_timed
+        && confirms_song(other, title, artist)
+        && !lyrics_differ(red, other)
+        && same_recording_length(red, duration_ms)
+        && same_recording_length(other, duration_ms)
 }
 
 /// The text of the lyrics as the singer says it, for comparing two providers'.
@@ -563,11 +556,11 @@ fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) ->
         || duration_difference_ms(candidate_seconds, expected_ms) <= DURATION_TOLERANCE_MS
 }
 
-/// How far a hit's rounded length may be from the playing one for a credit in
-/// another script to be believed: a cover has the same title, not the same
+/// How far a hit's rounded length may be from the playing one for LRCLIB to
+/// confirm an lrc.red result: a cover has the same title, not the same
 /// recording. The hit's length is rounded to whole seconds, up to 500 ms off,
 /// so a second leaves room for that rounding.
-const CROSS_SCRIPT_CONFIRM_TOLERANCE_MS: u64 = 1_000;
+const LRCLIB_CONFIRM_TOLERANCE_MS: u64 = 1_000;
 
 /// True when the hit is the playing recording by its length as well as its
 /// title. Both lengths must be known: a cover is another recording, and a title
@@ -575,7 +568,7 @@ const CROSS_SCRIPT_CONFIRM_TOLERANCE_MS: u64 = 1_000;
 fn same_recording_length(lyrics: &LyricsResult, duration_ms: Option<u64>) -> bool {
     match (lyrics.duration, duration_ms) {
         (Some(seconds), Some(playing_ms)) => {
-            seconds.saturating_mul(1_000).abs_diff(playing_ms) <= CROSS_SCRIPT_CONFIRM_TOLERANCE_MS
+            seconds.saturating_mul(1_000).abs_diff(playing_ms) <= LRCLIB_CONFIRM_TOLERANCE_MS
         }
         _ => false,
     }
@@ -749,21 +742,6 @@ fn has_non_latin_letters(value: &str) -> bool {
     value
         .chars()
         .any(|char| char.is_alphabetic() && !is_latin_letter(char))
-}
-
-/// True when most of a text's letters are non-Latin, or `None` when it has no
-/// letters at all. A single Japanese word in an English line does not make the
-/// text Japanese-script.
-fn mostly_non_latin(value: &str) -> Option<bool> {
-    let (mut latin, mut other) = (0usize, 0usize);
-    for character in value.chars().filter(|character| character.is_alphabetic()) {
-        if is_latin_letter(character) {
-            latin += 1;
-        } else {
-            other += 1;
-        }
-    }
-    (latin + other > 0).then_some(other > latin)
 }
 
 /// True when exactly one of the two titles is written in a non-Latin script,
@@ -985,33 +963,6 @@ fn artist_unverified(candidate: &Candidate, normalized_artist: &str) -> bool {
     !normalized_artist.is_empty()
         && named_artist_score(candidate, normalized_artist) == 0
         && !credits_artist(candidate, normalized_artist)
-}
-
-/// True when a hit credits the playing artist in another script ("Kenshi Yonezu"
-/// for "米津玄師") and its lyrics are mostly written in the artist's script. The
-/// names cannot be compared across scripts, so the lyrics decide: Japanese
-/// lyrics confirm a Japanese artist's hit, while mostly English lyrics do not.
-/// Only an artist written in another script takes this path; a credit in another
-/// script for a Latin-named artist is not measured and adds almost no evidence,
-/// since nearly all pop lyrics are Latin-script. `lyrics_script` is `None` when
-/// the lyrics have no letters, which proves nothing.
-fn credit_in_another_script(
-    candidate: &Candidate,
-    normalized_artist: &str,
-    lyrics_script: Option<bool>,
-) -> bool {
-    if !has_non_latin_letters(normalized_artist) {
-        return false;
-    }
-    let Some(credit) = candidate
-        .artist_name
-        .as_deref()
-        .filter(|credit| credit.chars().any(char::is_alphabetic))
-    else {
-        return false;
-    };
-    let credit = normalize(credit);
-    !credit.is_empty() && !has_non_latin_letters(&credit) && lyrics_script == Some(true)
 }
 
 /// How many single-letter edits turn one text into the other.
@@ -2842,182 +2793,98 @@ mod tests {
     }
 
     #[test]
-    fn a_credit_in_another_script_is_confirmed_by_lyrics_in_the_artist_script() {
+    fn lrclib_confirms_an_unverified_credit_only_with_the_same_words() {
         let (title, artist) = ("Lemon", "米津玄師");
         let duration = Some(256_116);
-        // A player names the artist in Japanese, lrc.red in Latin letters: the
-        // names cannot be compared, but the Japanese lyrics are in the artist's
-        // own script and the length is the recording's.
-        let native = with_duration(
+        let mut red = with_duration(
             lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう"),
             256,
         );
-        assert!(confirms_song_in_another_script(
-            &native, title, artist, duration
-        ));
-        // An English song by a Japanese artist is not confirmed by Japanese
-        // lyrics, so the alternatives are still asked for it.
-        let english = with_duration(
-            lyrics_of("Lemon", "Kenshi Yonezu", "If only it were a dream"),
+        red.word_timed = true;
+        let same = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
             256,
         );
-        assert!(!confirms_song_in_another_script(
-            &english, title, artist, duration
-        ));
-        // A credit in the artist's script that does not name the artist proves
-        // nothing.
-        let other = with_duration(
-            lyrics_of("Lemon", "別のバンド", "夢ならばどれほどよかったでしょう"),
-            256,
-        );
-        assert!(!confirms_song_in_another_script(
-            &other, title, artist, duration
-        ));
-        // The opposite direction is not accepted: a Latin-named artist with a
-        // credit in another script and Latin lyrics proves too little.
-        let italian = with_duration(
-            lyrics_of("Via con me", "帕羅康提", "Via via, vieni via di qui"),
-            165,
-        );
-        assert!(!confirms_song_in_another_script(
-            &italian,
-            "Via con me",
-            "Paolo Conte",
-            Some(165_427)
-        ));
-        // A mostly English lyric with one Japanese word is not Japanese-script.
-        let mixed = with_duration(
-            lyrics_of(
-                "Lemon",
-                "Kenshi Yonezu",
-                "if only it were a dream, just a dream 夢",
-            ),
-            256,
-        );
-        assert!(!confirms_song_in_another_script(
-            &mixed, title, artist, duration
-        ));
-        // An exact title does not turn another artist's song into this artist's.
-        let other_song = with_duration(lyrics_of("Hello", "宇多田ヒカル", "Hello, it's me"), 295);
-        assert!(!confirms_song_in_another_script(
-            &other_song,
-            "Hello",
-            "Adele",
-            Some(295_000)
-        ));
-        // Lyrics without letters say nothing about the script they are in.
-        let empty = with_duration(result_of("Lemon", "Kenshi Yonezu"), 256);
-        assert!(!confirms_song_in_another_script(
-            &empty, title, artist, duration
-        ));
-        let instrumental = with_duration(lyrics_of("Lemon", "Kenshi Yonezu", "♪ ♪"), 256);
-        assert!(!confirms_song_in_another_script(
-            &instrumental,
+        assert!(lrclib_confirms(
+            &red,
+            &Ok(Some(same)),
             title,
             artist,
             duration
         ));
-        // A credit with no letters is not a script either.
-        let numeric = with_duration(
-            lyrics_of("Lemon", "12345", "夢ならばどれほどよかったでしょう"),
-            256,
-        );
-        assert!(!confirms_song_in_another_script(
-            &numeric, title, artist, duration
-        ));
-    }
-
-    #[test]
-    fn a_cross_script_hit_may_be_off_by_one_second_of_rounding() {
-        let (title, artist) = ("初恋", "宇多田ヒカル");
-        let mut found = lyrics_of("初恋", "Utada", "うるさいほどに高鳴る胸が");
-        found.duration = Some(281);
-        found.word_timed = true;
-        assert!(ready_without_alternatives(
-            &found,
+        // Words of another song do not confirm it.
+        let other = with_duration(lyrics_of("Lemon", "米津玄師", "全く違う歌詞の歌です"), 256);
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(other)),
             title,
             artist,
-            Some(280_880)
+            duration
         ));
-    }
-
-    #[test]
-    fn a_same_title_cover_with_another_length_is_not_ready() {
-        let (title, artist) = ("Lemon", "米津玄師");
-        // Another band's song with the same title, in Japanese and word-timed:
-        // only the length says it is not the playing recording.
-        let mut cover = lyrics_of(
-            "Lemon",
-            "Some Other Band",
-            "夢ならばどれほどよかったでしょう",
-        );
-        cover.duration = Some(300);
-        cover.word_timed = true;
-        assert!(!ready_without_alternatives(
-            &cover,
-            title,
-            artist,
-            Some(256_116)
-        ));
-        // Without a length there is no anchor at all.
-        cover.duration = None;
-        assert!(!ready_without_alternatives(
-            &cover,
-            title,
-            artist,
-            Some(256_116)
-        ));
-        // Two seconds off passes rank_matches' three-second window but not this
-        // rule's one-second anchor.
-        let mut near = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
-        near.duration = Some(258);
-        near.word_timed = true;
-        assert!(!ready_without_alternatives(
-            &near,
-            title,
-            artist,
-            Some(256_116)
-        ));
-        // The playing length is unknown: there is nothing to anchor the hit to.
-        let mut known_hit = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
-        known_hit.duration = Some(256);
-        known_hit.word_timed = true;
-        assert!(!ready_without_alternatives(&known_hit, title, artist, None));
-    }
-
-    #[test]
-    fn a_cross_script_credit_waits_for_alternatives_until_it_times_words() {
-        let (title, artist) = ("Lemon", "米津玄師");
-        let duration = Some(256_116);
-        let mut found = with_duration(
+        // LRCLIB's credit must itself name the playing artist.
+        let cross_script = with_duration(
             lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう"),
             256,
         );
-        // Line-timed: a word-timed alternative can still replace it.
-        assert!(!ready_without_alternatives(&found, title, artist, duration));
-        found.word_timed = true;
-        assert!(ready_without_alternatives(&found, title, artist, duration));
-        // The opposite direction is rejected even with non-Latin lyrics: only
-        // the measured direction skips the alternatives.
-        let mut reverse =
-            with_duration(lyrics_of("Song", "別のアーティスト", "歌詞のテキスト"), 200);
-        reverse.word_timed = true;
-        assert!(!ready_without_alternatives(
-            &reverse,
-            "Song",
-            "Some Artist",
-            Some(200_000)
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(cross_script)),
+            title,
+            artist,
+            duration
         ));
-        // A Latin-named artist is rejected even when the hit carries a different
-        // Latin credit, so removing the measured-direction guard fails here.
-        let mut latin_artist =
-            with_duration(lyrics_of("Song", "Some Other Band", "歌詞のテキスト"), 200);
-        latin_artist.word_timed = true;
-        assert!(!ready_without_alternatives(
-            &latin_artist,
-            "Song",
-            "Some Artist",
-            Some(200_000)
+        // A line-timed lrc.red result still waits for a word-timed alternative.
+        let mut line_timed = red.clone();
+        line_timed.word_timed = false;
+        let same = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
+            256,
+        );
+        assert!(!lrclib_confirms(
+            &line_timed,
+            &Ok(Some(same)),
+            title,
+            artist,
+            duration
+        ));
+        // The length must be the recording's.
+        let longer = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
+            258,
+        );
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(longer)),
+            title,
+            artist,
+            duration
+        ));
+        // A miss or an error confirms nothing.
+        assert!(!lrclib_confirms(&red, &Ok(None), title, artist, duration));
+        assert!(!lrclib_confirms(
+            &red,
+            &Err("LRCLIB: timed out".to_string()),
+            title,
+            artist,
+            duration
+        ));
+    }
+
+    #[test]
+    fn lrclib_confirmation_accepts_second_rounding() {
+        let (title, artist) = ("初恋", "宇多田ヒカル");
+        let mut red = with_duration(lyrics_of("初恋", "Utada", "うるさいほどに高鳴る胸が"), 281);
+        red.word_timed = true;
+        let same = with_duration(
+            lyrics_of("初恋", "宇多田ヒカル", "うるさいほどに高鳴る胸が"),
+            281,
+        );
+        assert!(lrclib_confirms(
+            &red,
+            &Ok(Some(same)),
+            title,
+            artist,
+            Some(280_880)
         ));
     }
 
