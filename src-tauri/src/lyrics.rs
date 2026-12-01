@@ -1,8 +1,8 @@
 //! Lyrics lookup. lrc.red is the main provider: Apple Music lyrics, many with
 //! word timing, a transliteration and a translation, served as TTML. When lrc.red
-//! has nothing, or lists the song under a credit that does not confirm it, Unison
-//! (the Better Lyrics community's word-timed lyrics) is asked, then LRCLIB, for
-//! the lyrics of the same recording.
+//! has nothing, or lists the song under a credit that does not confirm it, LRCLIB
+//! is asked first (it can confirm an unverified credit) and Unison (the Better
+//! Lyrics community's word-timed lyrics) for the lyrics of the same recording.
 
 use crate::LATEST_LYRICS_REQUEST;
 use crate::ttml::{self, Line, LineText, Lyrics, Segment};
@@ -135,6 +135,7 @@ pub async fn fetch_lyrics(
                     }
                 };
                 if lrclib_confirms(&lyrics, &lrclib_result, title, artist, duration_ms) {
+                    println!("[latency] lrc.red confirmed by LRCLIB");
                     return Ok(Some(lyrics));
                 }
                 let unison_result = match unison_result {
@@ -208,7 +209,7 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
 /// True when LRCLIB independently confirms the playing song and its lyrics are
 /// the same words as lrc.red's word-timed result. Its artist credit is compared
 /// directly, so this does not trust one that cannot be verified, and the shared
-/// length keeps a cover from passing for the recording.
+/// length keeps the result to a recording of the playing length.
 fn lrclib_confirms(
     red: &LyricsResult,
     lrclib: &Lookup,
@@ -562,9 +563,9 @@ fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) ->
 /// so a second leaves room for that rounding.
 const LRCLIB_CONFIRM_TOLERANCE_MS: u64 = 1_000;
 
-/// True when the hit is the playing recording by its length as well as its
-/// title. Both lengths must be known: a cover is another recording, and a title
-/// repeated by another artist says nothing about which recording it is.
+/// True when the hit is the playing recording by its length. Both lengths must
+/// be known: a cover is another recording, and a title repeated by another
+/// artist says nothing about which recording it is.
 fn same_recording_length(lyrics: &LyricsResult, duration_ms: Option<u64>) -> bool {
     match (lyrics.duration, duration_ms) {
         (Some(seconds), Some(playing_ms)) => {
@@ -2807,6 +2808,24 @@ mod tests {
         );
         assert!(lrclib_confirms(
             &red,
+            &Ok(Some(same.clone())),
+            title,
+            artist,
+            duration
+        ));
+        // Both lengths must be known: a missing player duration or a missing
+        // hit duration means no confirmation.
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(same.clone())),
+            title,
+            artist,
+            None
+        ));
+        let mut no_duration = red.clone();
+        no_duration.duration = None;
+        assert!(!lrclib_confirms(
+            &no_duration,
             &Ok(Some(same)),
             title,
             artist,
