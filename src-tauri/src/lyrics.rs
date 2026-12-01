@@ -153,7 +153,9 @@ pub async fn fetch_lyrics(
 /// True when the lyrics' own title and artist credit are the playing song's, as
 /// it is named or as a channel put it into one title ("Artist - Song"), so it is
 /// known to be that song and not one that only has its length, or its title and
-/// another artist, or its artist and a title in another script.
+/// another artist, or its artist and a title in another script. A credit written
+/// in another script is confirmed by the lyrics' own script, which the playing
+/// artist's name says they should be in.
 fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
     let candidate = Candidate {
         track_name: Some(lyrics.track_name.clone()),
@@ -176,12 +178,14 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
             })
             .flatten(),
     );
+    let lyrics_non_latin = has_non_latin_letters(&lyrics_text(lyrics));
     asked.into_iter().any(|(title, artist)| {
         let artist = normalize(&artist);
         let title = canonical_title(&title, &artist);
         !artist.is_empty()
             && track_title_score(&candidate, &title, &artist) == 4
-            && !artist_unverified(&candidate, &artist)
+            && (!artist_unverified(&candidate, &artist)
+                || credit_in_another_script(&candidate, &artist, lyrics_non_latin))
     })
 }
 
@@ -904,6 +908,29 @@ fn artist_unverified(candidate: &Candidate, normalized_artist: &str) -> bool {
     !normalized_artist.is_empty()
         && named_artist_score(candidate, normalized_artist) == 0
         && !credits_artist(candidate, normalized_artist)
+}
+
+/// True when a hit's credit names the playing artist only in another script
+/// ("Kenshi Yonezu" for "米津玄師") and its lyrics are written in the playing
+/// artist's script. The names cannot be compared across scripts, so the lyrics
+/// decide: a song in the artist's own script is the artist's song, while an
+/// English song by a Japanese artist is not confirmed by Japanese lyrics. This
+/// is the same credit in another script that `metadata_scores` already trusts
+/// for a hit named exactly like the playing song.
+fn credit_in_another_script(
+    candidate: &Candidate,
+    normalized_artist: &str,
+    lyrics_non_latin: bool,
+) -> bool {
+    let Some(credit) = candidate
+        .artist_name
+        .as_deref()
+        .filter(|credit| !normalize(credit).is_empty())
+    else {
+        return false;
+    };
+    has_non_latin_letters(credit) != has_non_latin_letters(normalized_artist)
+        && lyrics_non_latin == has_non_latin_letters(normalized_artist)
 }
 
 /// How many single-letter edits turn one text into the other.
@@ -2726,6 +2753,27 @@ mod tests {
             .map(|lyrics| lyrics.lines)
             .unwrap_or_default();
         found
+    }
+
+    #[test]
+    fn a_credit_in_another_script_is_confirmed_by_lyrics_in_the_artists_script() {
+        let (title, artist) = ("Lemon", "米津玄師");
+        // A player names the artist in Japanese, lrc.red in Latin letters: the
+        // names cannot be compared, but the Japanese lyrics are in the artist's
+        // own script, so this is the artist's song.
+        let native = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
+        assert!(confirms_song(&native, title, artist));
+        // An English song by a Japanese artist is not confirmed by Japanese
+        // lyrics, so the alternatives are still asked for it.
+        let english = lyrics_of("Lemon", "Kenshi Yonezu", "If only it were a dream");
+        assert!(!confirms_song(&english, title, artist));
+        // A credit in the artist's script that does not name the artist proves
+        // nothing.
+        let other = lyrics_of("Lemon", "別のバンド", "夢ならばどれほどよかったでしょう");
+        assert!(!confirms_song(&other, title, artist));
+        // The same rule the other way round: an Italian song credited in Chinese.
+        let italian = lyrics_of("Via con me", "帕羅康提", "Via via, vieni via di qui");
+        assert!(confirms_song(&italian, "Via con me", "Paolo Conte"));
     }
 
     #[test]
