@@ -120,7 +120,7 @@ pub async fn fetch_lyrics(
             // playing one (another script, another band's cover of a title).
             // Unison and LRCLIB list artists the way players do, so they are asked
             // too, and theirs are shown when they are other lyrics than lrc.red's.
-            Ok(Some(lyrics)) if !confirms_song(&lyrics, title, artist) => {
+            Ok(Some(lyrics)) if !ready_without_alternatives(&lyrics, title, artist) => {
                 let (unison, lrclib) = tokio::join!(unison(), lrclib());
                 let (unison, lrclib) = (unison.ok().flatten(), lrclib.ok().flatten());
                 let other =
@@ -153,10 +153,35 @@ pub async fn fetch_lyrics(
 /// True when the lyrics' own title and artist credit are the playing song's, as
 /// it is named or as a channel put it into one title ("Artist - Song"), so it is
 /// known to be that song and not one that only has its length, or its title and
-/// another artist, or its artist and a title in another script. A credit written
-/// in another script is confirmed by the lyrics' own script, which the playing
-/// artist's name says they should be in.
+/// another artist, or its artist and a title in another script.
 fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
+    confirms_song_with_credit(lyrics, title, artist, false)
+}
+
+/// True when the lyrics' exact title also confirms a credit written in another
+/// script, from the script the lyrics themselves are written in. Only the
+/// measured direction counts, an artist written in another script (米津玄師 for
+/// "Kenshi Yonezu"): the opposite one is not measured and adds almost no
+/// information, since nearly all pop lyrics are Latin-script.
+fn confirms_song_in_another_script(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
+    confirms_song_with_credit(lyrics, title, artist, true)
+}
+
+/// True when the result is already good enough to show without asking the other
+/// providers: it is confirmed, or it times individual words and its credit in
+/// another script matches the lyrics' script. A line-timed result still asks
+/// them, so a word-timed alternative can replace it.
+fn ready_without_alternatives(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
+    confirms_song(lyrics, title, artist)
+        || (lyrics.word_timed && confirms_song_in_another_script(lyrics, title, artist))
+}
+
+fn confirms_song_with_credit(
+    lyrics: &LyricsResult,
+    title: &str,
+    artist: &str,
+    allow_another_script: bool,
+) -> bool {
     let candidate = Candidate {
         track_name: Some(lyrics.track_name.clone()),
         artist_name: Some(lyrics.artist_name.clone()),
@@ -178,20 +203,15 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
             })
             .flatten(),
     );
-    let text = lyrics_text(lyrics);
-    // No letters at all (an empty result, or instrumental lines) says nothing
-    // about the script the artist writes in.
-    let lyrics_script = text
-        .chars()
-        .any(char::is_alphabetic)
-        .then(|| has_non_latin_letters(&text));
+    let lyrics_script = mostly_non_latin(&lyrics_text(lyrics));
     asked.into_iter().any(|(title, artist)| {
         let artist = normalize(&artist);
         let title = canonical_title(&title, &artist);
         !artist.is_empty()
             && track_title_score(&candidate, &title, &artist) == 4
             && (!artist_unverified(&candidate, &artist)
-                || credit_in_another_script(&candidate, &artist, lyrics_script))
+                || (allow_another_script
+                    && credit_in_another_script(&candidate, &artist, lyrics_script)))
     })
 }
 
@@ -695,6 +715,21 @@ fn has_non_latin_letters(value: &str) -> bool {
         .any(|char| char.is_alphabetic() && !is_latin_letter(char))
 }
 
+/// True when most of a text's letters are non-Latin, or `None` when it has no
+/// letters at all. A single Japanese word in an English line does not make the
+/// text Japanese-script.
+fn mostly_non_latin(value: &str) -> Option<bool> {
+    let (mut latin, mut other) = (0usize, 0usize);
+    for character in value.chars().filter(|character| character.is_alphabetic()) {
+        if is_latin_letter(character) {
+            latin += 1;
+        } else {
+            other += 1;
+        }
+    }
+    (latin + other > 0).then_some(other > latin)
+}
+
 /// True when exactly one of the two titles is written in a non-Latin script,
 /// so a differing spelling says nothing about whether they are the same song.
 /// A hit without a title tells nothing about its script. Credits and release
@@ -916,19 +951,22 @@ fn artist_unverified(candidate: &Candidate, normalized_artist: &str) -> bool {
         && !credits_artist(candidate, normalized_artist)
 }
 
-/// True when a hit's credit names the playing artist only in another script
-/// ("Kenshi Yonezu" for "米津玄師") and its lyrics are written in the playing
-/// artist's script. The names cannot be compared across scripts, so the lyrics
-/// decide: a song in the artist's own script is the artist's song, while an
-/// English song by a Japanese artist is not confirmed by Japanese lyrics.
-/// `lyrics_script` is `None` when the lyrics have no letters, which proves
-/// nothing. This is the same credit in another script that `metadata_scores`
-/// already trusts for a hit named exactly like the playing song.
+/// True when a hit credits the playing artist in another script ("Kenshi Yonezu"
+/// for "米津玄師") and its lyrics are mostly written in the artist's script. The
+/// names cannot be compared across scripts, so the lyrics decide: Japanese
+/// lyrics confirm a Japanese artist's hit, while mostly English lyrics do not.
+/// Only an artist written in another script takes this path; a credit in another
+/// script for a Latin-named artist is not measured and adds almost no evidence,
+/// since nearly all pop lyrics are Latin-script. `lyrics_script` is `None` when
+/// the lyrics have no letters, which proves nothing.
 fn credit_in_another_script(
     candidate: &Candidate,
     normalized_artist: &str,
     lyrics_script: Option<bool>,
 ) -> bool {
+    if !has_non_latin_letters(normalized_artist) {
+        return false;
+    }
     let Some(credit) = candidate
         .artist_name
         .as_deref()
@@ -936,8 +974,8 @@ fn credit_in_another_script(
     else {
         return false;
     };
-    has_non_latin_letters(credit) != has_non_latin_letters(normalized_artist)
-        && lyrics_script == Some(has_non_latin_letters(normalized_artist))
+    let credit = normalize(credit);
+    !credit.is_empty() && !has_non_latin_letters(&credit) && lyrics_script == Some(true)
 }
 
 /// How many single-letter edits turn one text into the other.
@@ -2624,8 +2662,7 @@ mod tests {
             "Unknown Channel",
             result_of("ひまわりの約束", "秦 基博")
         ));
-        // The same name by an artist whose name cannot be compared, and with no
-        // lyrics to say which script the artist writes in.
+        // The same name by an artist whose name cannot be compared.
         assert!(!confirms(
             "Lemon",
             "米津玄師",
@@ -2764,32 +2801,64 @@ mod tests {
     }
 
     #[test]
-    fn a_credit_in_another_script_is_confirmed_by_lyrics_in_the_artists_script() {
+    fn a_credit_in_another_script_is_confirmed_by_lyrics_in_the_artist_script() {
         let (title, artist) = ("Lemon", "米津玄師");
         // A player names the artist in Japanese, lrc.red in Latin letters: the
         // names cannot be compared, but the Japanese lyrics are in the artist's
         // own script, so this is the artist's song.
         let native = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
-        assert!(confirms_song(&native, title, artist));
+        assert!(confirms_song_in_another_script(&native, title, artist));
         // An English song by a Japanese artist is not confirmed by Japanese
         // lyrics, so the alternatives are still asked for it.
         let english = lyrics_of("Lemon", "Kenshi Yonezu", "If only it were a dream");
-        assert!(!confirms_song(&english, title, artist));
+        assert!(!confirms_song_in_another_script(&english, title, artist));
         // A credit in the artist's script that does not name the artist proves
         // nothing.
         let other = lyrics_of("Lemon", "別のバンド", "夢ならばどれほどよかったでしょう");
-        assert!(!confirms_song(&other, title, artist));
-        // The same rule the other way round: an Italian song credited in Chinese.
+        assert!(!confirms_song_in_another_script(&other, title, artist)); // The opposite direction is not accepted: a Latin-named artist with a
+        // credit in another script and Latin lyrics proves too little.
         let italian = lyrics_of("Via con me", "帕羅康提", "Via via, vieni via di qui");
-        assert!(confirms_song(&italian, "Via con me", "Paolo Conte"));
+        assert!(!confirms_song_in_another_script(
+            &italian,
+            "Via con me",
+            "Paolo Conte"
+        ));
+        // A mostly English lyric with one Japanese word is not Japanese-script.
+        let mixed = lyrics_of(
+            "Lemon",
+            "Kenshi Yonezu",
+            "if only it were a dream, just a dream 夢",
+        );
+        assert!(!confirms_song_in_another_script(&mixed, title, artist));
+        // An exact title does not turn another artist's song into this artist's.
+        let other_song = lyrics_of("Hello", "宇多田ヒカル", "Hello, it's me");
+        assert!(!confirms_song_in_another_script(
+            &other_song,
+            "Hello",
+            "Adele"
+        ));
         // Lyrics without letters say nothing about the script they are in.
-        let empty = result_of("Via con me", "帕羅康提");
-        assert!(!confirms_song(&empty, "Via con me", "Paolo Conte"));
-        let instrumental = lyrics_of("Via con me", "帕羅康提", "♪ ♪");
-        assert!(!confirms_song(&instrumental, "Via con me", "Paolo Conte"));
+        let empty = result_of("Lemon", "Kenshi Yonezu");
+        assert!(!confirms_song_in_another_script(&empty, title, artist));
+        let instrumental = lyrics_of("Lemon", "Kenshi Yonezu", "♪ ♪");
+        assert!(!confirms_song_in_another_script(
+            &instrumental,
+            title,
+            artist
+        ));
         // A credit with no letters is not a script either.
         let numeric = lyrics_of("Lemon", "12345", "夢ならばどれほどよかったでしょう");
-        assert!(!confirms_song(&numeric, "Lemon", "米津玄師"));
+        assert!(!confirms_song_in_another_script(&numeric, title, artist));
+    }
+
+    #[test]
+    fn a_cross_script_credit_waits_for_alternatives_until_it_times_words() {
+        let (title, artist) = ("Lemon", "米津玄師");
+        let mut found = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
+        // Line-timed: a word-timed alternative can still replace it.
+        assert!(!ready_without_alternatives(&found, title, artist));
+        found.word_timed = true;
+        assert!(ready_without_alternatives(&found, title, artist));
     }
 
     #[test]
