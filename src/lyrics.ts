@@ -408,24 +408,73 @@ const REDUNDANT_TRANSLATION_SIMILARITY = 0.6;
  */
 const REDUNDANT_TRANSLATION_MIN_FOLDED_LENGTH = 4;
 
-/** Edit similarity of two folded lines: 0 for nothing alike, 1 for identical. */
-function lineSimilarity(left: string, right: string) {
-  const a = Array.from(foldLineText(left));
-  const b = Array.from(foldLineText(right));
-  if (a.length === 0 || b.length === 0) return a.length === b.length ? 1 : 0;
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i += 1) {
-    const current = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      current[j] = Math.min(
-        previous[j] + 1,
-        current[j - 1] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-    }
-    previous = current;
+/**
+ * True when the edit similarity of two folded lines reaches `minimum`. A lower
+ * bound runs first: turning one text into the other needs at least as many edits
+ * as one text has characters the other lacks, so a genuine translation sharing
+ * few characters never pays for the quadratic comparison.
+ */
+function linesAreSimilar(left: string, right: string, minimum: number) {
+  const a = Array.from(left);
+  const b = Array.from(right);
+  if (a.length === 0 || b.length === 0) return a.length === b.length;
+  const longest = Math.max(a.length, b.length);
+  // The epsilon keeps a mathematically integral limit from flooring one below
+  // when `1 - minimum` rounds down in binary.
+  const limit = Math.floor((1 - minimum) * longest + 1e-9);
+  if (excessCharacters(a, b) > limit) return false;
+  return editDistance(a, b, limit) <= limit;
+}
+
+/**
+ * How many characters one text has that the other lacks, the larger of the two
+ * counts: an edit clears at most one such character, so it is a lower bound on
+ * the edit distance.
+ */
+function excessCharacters(left: string[], right: string[]) {
+  const counts = new Map<string, number>();
+  for (const character of left) {
+    counts.set(character, (counts.get(character) ?? 0) + 1);
   }
-  return 1 - previous[b.length] / Math.max(a.length, b.length);
+  let excessRight = 0;
+  for (const character of right) {
+    const count = counts.get(character) ?? 0;
+    if (count === 0) {
+      excessRight += 1;
+    } else {
+      counts.set(character, count - 1);
+    }
+  }
+  let excessLeft = 0;
+  for (const count of counts.values()) excessLeft += count;
+  return Math.max(excessLeft, excessRight);
+}
+
+/** Edit distance of two texts, or a value greater than `limit` once it is known to exceed it. */
+function editDistance(left: string[], right: string[], limit: number) {
+  // The typed arrays hold the shorter text, so they are as short as possible.
+  const [rows, columns] = left.length <= right.length ? [right, left] : [left, right];
+  let previous = new Uint32Array(columns.length + 1);
+  let current = new Uint32Array(columns.length + 1);
+  for (let index = 0; index <= columns.length; index += 1) previous[index] = index;
+  for (let row = 1; row <= rows.length; row += 1) {
+    current[0] = row;
+    let rowMinimum = row;
+    for (let column = 1; column <= columns.length; column += 1) {
+      const value = Math.min(
+        previous[column] + 1,
+        current[column - 1] + 1,
+        previous[column - 1] + (rows[row - 1] === columns[column - 1] ? 0 : 1),
+      );
+      current[column] = value;
+      if (value < rowMinimum) rowMinimum = value;
+    }
+    // A row's values never fall below the previous row's smallest, so once the
+    // whole row is past the limit the final distance cannot come back under it.
+    if (rowMinimum > limit) return limit + 1;
+    [previous, current] = [current, previous];
+  }
+  return previous[columns.length];
 }
 
 /**
@@ -445,9 +494,11 @@ export function isRedundantTranslation(
   translation: string,
   originalText: string = displayedText,
 ) {
-  if (foldLineText(displayedText) === foldLineText(translation)) return true;
-  const foldedOriginal = foldLineText(originalText);
+  const foldedDisplayed = foldLineText(displayedText);
   const foldedTranslation = foldLineText(translation);
+  if (foldedDisplayed === foldedTranslation) return true;
+  const foldedOriginal =
+    originalText === displayedText ? foldedDisplayed : foldLineText(originalText);
   if (
     foldedOriginal.length < REDUNDANT_TRANSLATION_MIN_FOLDED_LENGTH ||
     foldedTranslation.length < REDUNDANT_TRANSLATION_MIN_FOLDED_LENGTH
@@ -457,7 +508,7 @@ export function isRedundantTranslation(
   return (
     isLatinOnlyLine(originalText) &&
     isLatinOnlyLine(translation) &&
-    lineSimilarity(originalText, translation) >= REDUNDANT_TRANSLATION_SIMILARITY
+    linesAreSimilar(foldedOriginal, foldedTranslation, REDUNDANT_TRANSLATION_SIMILARITY)
   );
 }
 

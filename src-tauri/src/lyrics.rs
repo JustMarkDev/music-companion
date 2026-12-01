@@ -1,8 +1,8 @@
 //! Lyrics lookup. lrc.red is the main provider: Apple Music lyrics, many with
 //! word timing, a transliteration and a translation, served as TTML. When lrc.red
-//! has nothing, or lists the song under a credit that does not confirm it, Unison
-//! (the Better Lyrics community's word-timed lyrics) is asked, then LRCLIB, for
-//! the lyrics of the same recording.
+//! has nothing, or lists the song under a credit that does not confirm it, LRCLIB
+//! is asked first (it can confirm an unverified credit) and Unison (the Better
+//! Lyrics community's word-timed lyrics) for the lyrics of the same recording.
 
 use crate::LATEST_LYRICS_REQUEST;
 use crate::ttml::{self, Line, LineText, Lyrics, Segment};
@@ -120,8 +120,29 @@ pub async fn fetch_lyrics(
             // playing one (another script, another band's cover of a title).
             // Unison and LRCLIB list artists the way players do, so they are asked
             // too, and theirs are shown when they are other lyrics than lrc.red's.
+            // LRCLIB is awaited first: when it confirms the playing song and has
+            // the same words, lrc.red's result needs no further check.
             Ok(Some(lyrics)) if !confirms_song(&lyrics, title, artist) => {
-                let (unison, lrclib) = tokio::join!(unison(), lrclib());
+                let mut unison_result = None;
+                let mut unison = std::pin::pin!(unison());
+                let mut lrclib = std::pin::pin!(lrclib());
+                let lrclib_result = loop {
+                    tokio::select! {
+                        result = &mut lrclib => break result,
+                        result = &mut unison, if unison_result.is_none() => {
+                            unison_result = Some(result);
+                        }
+                    }
+                };
+                if lrclib_confirms(&lyrics, &lrclib_result, title, artist, duration_ms) {
+                    println!("[latency] lrc.red confirmed by LRCLIB");
+                    return Ok(Some(lyrics));
+                }
+                let unison_result = match unison_result {
+                    Some(result) => result,
+                    None => (&mut unison).await,
+                };
+                let (unison, lrclib) = (unison_result, lrclib_result);
                 let (unison, lrclib) = (unison.ok().flatten(), lrclib.ok().flatten());
                 let other =
                     match better_alternative(unison.as_ref(), lrclib.as_ref(), title, artist) {
@@ -183,6 +204,27 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
             && track_title_score(&candidate, &title, &artist) == 4
             && !artist_unverified(&candidate, &artist)
     })
+}
+
+/// True when LRCLIB independently confirms the playing song and its lyrics are
+/// the same words as lrc.red's word-timed result. Its artist credit is compared
+/// directly, so this does not trust one that cannot be verified, and the shared
+/// length keeps the result to a recording of the playing length.
+fn lrclib_confirms(
+    red: &LyricsResult,
+    lrclib: &Lookup,
+    title: &str,
+    artist: &str,
+    duration_ms: Option<u64>,
+) -> bool {
+    let Ok(Some(other)) = lrclib else {
+        return false;
+    };
+    red.word_timed
+        && confirms_song(other, title, artist)
+        && !lyrics_differ(red, other)
+        && same_recording_length(red, duration_ms)
+        && same_recording_length(other, duration_ms)
 }
 
 /// The text of the lyrics as the singer says it, for comparing two providers'.
@@ -513,6 +555,24 @@ fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) ->
 
     expected_ms.is_none()
         || duration_difference_ms(candidate_seconds, expected_ms) <= DURATION_TOLERANCE_MS
+}
+
+/// How far a hit's rounded length may be from the playing one for LRCLIB to
+/// confirm an lrc.red result: a cover has the same title, not the same
+/// recording. The hit's length is rounded to whole seconds, up to 500 ms off,
+/// so a second leaves room for that rounding.
+const LRCLIB_CONFIRM_TOLERANCE_MS: u64 = 1_000;
+
+/// True when the hit is the playing recording by its length. Both lengths must
+/// be known: a cover is another recording, and a title repeated by another
+/// artist says nothing about which recording it is.
+fn same_recording_length(lyrics: &LyricsResult, duration_ms: Option<u64>) -> bool {
+    match (lyrics.duration, duration_ms) {
+        (Some(seconds), Some(playing_ms)) => {
+            seconds.saturating_mul(1_000).abs_diff(playing_ms) <= LRCLIB_CONFIRM_TOLERANCE_MS
+        }
+        _ => false,
+    }
 }
 
 /// The title without its trailing "(feat. X)" credit, or `None` when it has none.
@@ -2726,6 +2786,125 @@ mod tests {
             .map(|lyrics| lyrics.lines)
             .unwrap_or_default();
         found
+    }
+
+    fn with_duration(mut found: LyricsResult, seconds: u64) -> LyricsResult {
+        found.duration = Some(seconds);
+        found
+    }
+
+    #[test]
+    fn lrclib_confirms_an_unverified_credit_only_with_the_same_words() {
+        let (title, artist) = ("Lemon", "米津玄師");
+        let duration = Some(256_116);
+        let mut red = with_duration(
+            lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう"),
+            256,
+        );
+        red.word_timed = true;
+        let same = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
+            256,
+        );
+        assert!(lrclib_confirms(
+            &red,
+            &Ok(Some(same.clone())),
+            title,
+            artist,
+            duration
+        ));
+        // Both lengths must be known: a missing player duration or a missing
+        // hit duration means no confirmation.
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(same.clone())),
+            title,
+            artist,
+            None
+        ));
+        let mut no_duration = red.clone();
+        no_duration.duration = None;
+        assert!(!lrclib_confirms(
+            &no_duration,
+            &Ok(Some(same)),
+            title,
+            artist,
+            duration
+        ));
+        // Words of another song do not confirm it.
+        let other = with_duration(lyrics_of("Lemon", "米津玄師", "全く違う歌詞の歌です"), 256);
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(other)),
+            title,
+            artist,
+            duration
+        ));
+        // LRCLIB's credit must itself name the playing artist.
+        let cross_script = with_duration(
+            lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう"),
+            256,
+        );
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(cross_script)),
+            title,
+            artist,
+            duration
+        ));
+        // A line-timed lrc.red result still waits for a word-timed alternative.
+        let mut line_timed = red.clone();
+        line_timed.word_timed = false;
+        let same = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
+            256,
+        );
+        assert!(!lrclib_confirms(
+            &line_timed,
+            &Ok(Some(same)),
+            title,
+            artist,
+            duration
+        ));
+        // The length must be the recording's.
+        let longer = with_duration(
+            lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
+            258,
+        );
+        assert!(!lrclib_confirms(
+            &red,
+            &Ok(Some(longer)),
+            title,
+            artist,
+            duration
+        ));
+        // A miss or an error confirms nothing.
+        assert!(!lrclib_confirms(&red, &Ok(None), title, artist, duration));
+        assert!(!lrclib_confirms(
+            &red,
+            &Err("LRCLIB: timed out".to_string()),
+            title,
+            artist,
+            duration
+        ));
+    }
+
+    #[test]
+    fn lrclib_confirmation_accepts_second_rounding() {
+        let (title, artist) = ("初恋", "宇多田ヒカル");
+        let mut red = with_duration(lyrics_of("初恋", "Utada", "うるさいほどに高鳴る胸が"), 281);
+        red.word_timed = true;
+        let same = with_duration(
+            lyrics_of("初恋", "宇多田ヒカル", "うるさいほどに高鳴る胸が"),
+            281,
+        );
+        assert!(lrclib_confirms(
+            &red,
+            &Ok(Some(same)),
+            title,
+            artist,
+            Some(280_880)
+        ));
     }
 
     #[test]
