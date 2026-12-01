@@ -765,6 +765,14 @@ describe("isRedundantTranslation", () => {
     expect(isRedundantTranslation("abcdefghij", "abcdZZZZij", "abcdefghij")).toBe(true);
     // Five substitutions fall below it.
     expect(isRedundantTranslation("abcdefghij", "abcZZZZZij", "abcdefghij")).toBe(false);
+    // Six substitutions in fifteen letters is again exactly 0.6.
+    expect(isRedundantTranslation("abcdefghijklmno", "abcdeZZZZZZlmno", "abcdefghijklmno")).toBe(
+      true,
+    );
+    // Seven fall below it.
+    expect(isRedundantTranslation("abcdefghijklmno", "abcdeZZZZZZZmno", "abcdefghijklmno")).toBe(
+      false,
+    );
     // The same letters in another order share every character but are no echo.
     expect(isRedundantTranslation("abcdefghij", "jihgfedcba", "abcdefghij")).toBe(false);
   });

@@ -419,7 +419,9 @@ function linesAreSimilar(left: string, right: string, minimum: number) {
   const b = Array.from(right);
   if (a.length === 0 || b.length === 0) return a.length === b.length;
   const longest = Math.max(a.length, b.length);
-  const limit = Math.floor((1 - minimum) * longest);
+  // The epsilon keeps a mathematically integral limit from flooring one below
+  // when `1 - minimum` rounds down in binary.
+  const limit = Math.floor((1 - minimum) * longest + 1e-9);
   if (excessCharacters(a, b) > limit) return false;
   return editDistance(a, b, limit) <= limit;
 }
@@ -450,8 +452,8 @@ function excessCharacters(left: string[], right: string[]) {
 
 /** Edit distance of two texts, stopping as soon as it is known to exceed `limit`. */
 function editDistance(left: string[], right: string[], limit: number) {
-  // Rows hold the shorter text, so the table is as narrow as possible.
-  const [rows, columns] = left.length <= right.length ? [left, right] : [right, left];
+  // The typed arrays hold the shorter text, so they are as short as possible.
+  const [rows, columns] = left.length <= right.length ? [right, left] : [left, right];
   let previous = new Uint32Array(columns.length + 1);
   let current = new Uint32Array(columns.length + 1);
   for (let index = 0; index <= columns.length; index += 1) previous[index] = index;
