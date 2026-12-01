@@ -804,7 +804,14 @@ impl Row {
                 (_, Outcome::Error(_), _) => unison.clone(),
                 _ => lrclib.clone(),
             },
-            Outcome::Found(red) if !confirms_song(&red.raw, title, artist) => {
+            Outcome::Found(red)
+                if !ready_without_alternatives(
+                    &red.raw,
+                    title,
+                    artist,
+                    Some(query.duration_ms),
+                ) =>
+            {
                 let beats = match (alternative, &unison_raw, &lrclib_raw) {
                     (Some(Alternative::Unison), Some(other), _) => {
                         unison_beats(&red.raw, other, artist)
@@ -1703,5 +1710,41 @@ mod offline {
         assert!(agreement(one, one) > 0.99);
         assert!(agreement(one, "ilovetodancewithyoutonight") < MIN_AGREEMENT);
         assert_eq!(agreement("", ""), 0.0);
+    }
+
+    #[test]
+    fn the_app_answer_uses_the_same_cross_script_gate_as_the_lookup() {
+        let song = song("jp-kanji", "Lemon", "米津玄師", 256_116);
+        let query = Query {
+            song: 0,
+            variant: 0,
+            mutation: Mutation::AsIs,
+            title: "Lemon".to_string(),
+            artist: "米津玄師".to_string(),
+            duration_ms: 256_116,
+        };
+        let mut red = result("Lemon", 256, vec![line(1_000, "夢ならば", None)]);
+        red.artist_name = "Kenshi Yonezu".to_string();
+        red.word_timed = true;
+        let mut unison = result(
+            "Lemon (Unison)",
+            256,
+            vec![line(1_000, "全く違う歌詞", None)],
+        );
+        unison.artist_name = "米津玄師".to_string();
+        unison.word_timed = true;
+        let unison = Outcome::Found(Box::new(analyze(&song, &unison)));
+        let lrc_red = Outcome::Found(Box::new(analyze(&song, &red)));
+
+        // Word-timed and the right length: lrc.red's answer is shown as it is.
+        let chosen = Row::choose(&query, &lrc_red, &unison, &Outcome::Miss);
+        assert!(matches!(&chosen, Outcome::Found(found) if found.track == "Lemon"));
+
+        // Line-timed: the word-timed alternative is still preferred.
+        let mut line_timed = red;
+        line_timed.word_timed = false;
+        let lrc_red = Outcome::Found(Box::new(analyze(&song, &line_timed)));
+        let chosen = Row::choose(&query, &lrc_red, &unison, &Outcome::Miss);
+        assert!(matches!(&chosen, Outcome::Found(found) if found.track == "Lemon (Unison)"));
     }
 }
