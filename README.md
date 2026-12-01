@@ -24,8 +24,6 @@
   <a href="https://music-companion-orcin.vercel.app/"><img alt="Visit the website" src="https://img.shields.io/badge/Visit%20the-website-ff5a8a?style=for-the-badge&logo=vercel&logoColor=white" /></a>
   &nbsp;
   <a href="https://github.com/JustMarkDev/music-companion/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for-Windows-0078D4?style=for-the-badge&logo=windows11&logoColor=white" /></a>
-  &nbsp;
-  <a href="https://github.com/JustMarkDev/music-companion/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download%20for-macOS-57606a?style=for-the-badge&logo=apple&logoColor=white" /></a>
 </p>
 
 <p align="center">
@@ -46,12 +44,12 @@ See the [full feature list](docs/features.md).
 
 ## Install
 
-Download the Windows `.exe` or the universal macOS `.dmg` from the
+Download the Windows `.exe` from the
 [latest release](https://github.com/JustMarkDev/music-companion/releases/latest), start Music Companion, and play
 something. That's it: no Bun, Node.js, Rust, or CMake needed.
 
-macOS builds are not yet notarized, so the first launch needs a Control-click then **Open**.
-Details are in [Using Music Companion](docs/usage.md).
+macOS has no published build: run it from source with a local development build,
+as described in [Contributing](CONTRIBUTING.md).
 
 ## Documentation
 

@@ -2,18 +2,12 @@
 
 ## Install
 
-Download the installer for your platform from the
+Download the Windows installer from the
 [latest GitHub release](https://github.com/JustMarkDev/music-companion/releases/latest):
+the NSIS `.exe`. End users do not need Bun, Node.js, Rust, or CMake.
 
-- Windows: the NSIS `.exe`.
-- macOS: the universal `.dmg`, then drag Music Companion to Applications.
-
-End users do not need Bun, Node.js, Rust, or CMake.
-
-macOS builds are not yet notarized, so Gatekeeper blocks the first launch. Open
-Music Companion once with Control-click then **Open**, or allow it under **System
-Settings → Privacy & Security**. Signing and notarization activate as soon as
-Developer ID credentials are added to the release workflow, with no code change.
+macOS builds are not published. Run Music Companion on macOS from a local
+development build; see [Contributing](../CONTRIBUTING.md).
 
 ## Use
 

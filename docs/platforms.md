@@ -8,8 +8,8 @@
 | Start at login               | `Run` registry key                      | Launch agent                                                           |
 | Click-through toggle         | `Ctrl+Shift+L`                          | `⇧⌘L`                                                                  |
 | Next / previous / play-pause | `Ctrl+→`, `Ctrl+←`, `Ctrl+Shift+Space`  | `⌃⌘→`, `⌃⌘←`, `⇧⌘Space`                                                |
-| Packaging                    | NSIS `.exe` installer                   | Universal `.dmg` (Apple Silicon and Intel)                             |
-| Automatic updates            | Yes, signed                             | Yes, signed                                                            |
+| Packaging                    | NSIS `.exe` installer                   | Built from source (no published installer)                             |
+| Automatic updates            | Yes, signed                             | No (local builds only)                                                 |
 
 macOS transport shortcuts include Command because macOS reserves `Ctrl+→` and
 `Ctrl+←` for Mission Control.

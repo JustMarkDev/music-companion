@@ -10,6 +10,7 @@ Keep the CI contract: changed-area frontend and Rust/Tauri jobs feed the stable
 Dependabot stays separate from pull-request CI, and the `release` job in `ci.yml` runs only after the `CI` gate passes on a push to `main`. Keep the release contract: semantic-release on pushes to `main` cuts `v*` tags from
 conventional commits and bumps `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`
 together; a draft release gets a signed Windows x86-64 NSIS installer with updater
-metadata and a universal macOS DMG, and is published only after every build
-succeeds; the macOS build also creates updater artifacts and joins the updater manifest;
-without Apple Developer ID secrets the DMG is unsigned but still auto-updates. Flag any change that breaks either contract.
+metadata, and is published only after that build succeeds. macOS is built locally
+from source only (no published macOS installer or updater entry), because there is
+no Apple Developer account to sign or notarize it. Flag any change that breaks
+either contract.

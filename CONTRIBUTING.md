@@ -108,24 +108,15 @@ A universal macOS build needs both Rust targets:
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ```
 
-Approved releases are published from version tags matching `v*`. Both jobs create
-signed Tauri updater artifacts.
+Approved releases are published from version tags matching `v*` and contain only
+the Windows installer. The Windows job creates signed Tauri updater artifacts;
+macOS is built locally for development and is not part of a release.
 
 Every action in `.github/workflows` is pinned to a commit SHA, and the release job holds the
 updater signing key, so keep it that way: Dependabot bumps the SHAs, and a moving ref such as
 `@main` would let upstream code read the key. If a build job fails after the tag exists, use
-**Re-run failed jobs** on the same run: the `release` job is not repeated, the builds upload to
-the draft release of that tag, and **Publish release** runs once every build has passed.
-
-### macOS updates
-
-macOS auto-update works without an Apple Developer account: both jobs sign updater
-artifacts with `TAURI_SIGNING_PRIVATE_KEY`, and the macOS job adds the universal
-`.app.tar.gz` to `latest.json` next to the Windows entry. Unsigned builds still need
-the Control-click **Open** on first launch. To also sign and notarize, add
-`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
-`APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID` as repository secrets; no other
-change is needed.
+**Re-run failed jobs** on the same run: the `release` job is not repeated, the build uploads to
+the draft release of that tag, and **Publish release** runs once the build has passed.
 
 ## Project structure
 
