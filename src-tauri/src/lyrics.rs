@@ -178,14 +178,20 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
             })
             .flatten(),
     );
-    let lyrics_non_latin = has_non_latin_letters(&lyrics_text(lyrics));
+    let text = lyrics_text(lyrics);
+    // No letters at all (an empty result, or instrumental lines) says nothing
+    // about the script the artist writes in.
+    let lyrics_script = text
+        .chars()
+        .any(char::is_alphabetic)
+        .then(|| has_non_latin_letters(&text));
     asked.into_iter().any(|(title, artist)| {
         let artist = normalize(&artist);
         let title = canonical_title(&title, &artist);
         !artist.is_empty()
             && track_title_score(&candidate, &title, &artist) == 4
             && (!artist_unverified(&candidate, &artist)
-                || credit_in_another_script(&candidate, &artist, lyrics_non_latin))
+                || credit_in_another_script(&candidate, &artist, lyrics_script))
     })
 }
 
@@ -914,13 +920,14 @@ fn artist_unverified(candidate: &Candidate, normalized_artist: &str) -> bool {
 /// ("Kenshi Yonezu" for "米津玄師") and its lyrics are written in the playing
 /// artist's script. The names cannot be compared across scripts, so the lyrics
 /// decide: a song in the artist's own script is the artist's song, while an
-/// English song by a Japanese artist is not confirmed by Japanese lyrics. This
-/// is the same credit in another script that `metadata_scores` already trusts
-/// for a hit named exactly like the playing song.
+/// English song by a Japanese artist is not confirmed by Japanese lyrics.
+/// `lyrics_script` is `None` when the lyrics have no letters, which proves
+/// nothing. This is the same credit in another script that `metadata_scores`
+/// already trusts for a hit named exactly like the playing song.
 fn credit_in_another_script(
     candidate: &Candidate,
     normalized_artist: &str,
-    lyrics_non_latin: bool,
+    lyrics_script: Option<bool>,
 ) -> bool {
     let Some(credit) = candidate
         .artist_name
@@ -930,7 +937,7 @@ fn credit_in_another_script(
         return false;
     };
     has_non_latin_letters(credit) != has_non_latin_letters(normalized_artist)
-        && lyrics_non_latin == has_non_latin_letters(normalized_artist)
+        && lyrics_script == Some(has_non_latin_letters(normalized_artist))
 }
 
 /// How many single-letter edits turn one text into the other.
@@ -2617,7 +2624,8 @@ mod tests {
             "Unknown Channel",
             result_of("ひまわりの約束", "秦 基博")
         ));
-        // The same name by an artist whose name cannot be compared.
+        // The same name by an artist whose name cannot be compared, and with no
+        // lyrics to say which script the artist writes in.
         assert!(!confirms(
             "Lemon",
             "米津玄師",
@@ -2774,6 +2782,11 @@ mod tests {
         // The same rule the other way round: an Italian song credited in Chinese.
         let italian = lyrics_of("Via con me", "帕羅康提", "Via via, vieni via di qui");
         assert!(confirms_song(&italian, "Via con me", "Paolo Conte"));
+        // Lyrics without letters say nothing about the script they are in.
+        let empty = result_of("Via con me", "帕羅康提");
+        assert!(!confirms_song(&empty, "Via con me", "Paolo Conte"));
+        let instrumental = lyrics_of("Via con me", "帕羅康提", "♪ ♪");
+        assert!(!confirms_song(&instrumental, "Via con me", "Paolo Conte"));
     }
 
     #[test]
