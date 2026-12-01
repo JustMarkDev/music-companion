@@ -760,6 +760,15 @@ describe("isRedundantTranslation", () => {
     expect(isRedundantTranslation("Hello", "こんにちは", "Hello")).toBe(false);
   });
 
+  it("measures similarity on the edit distance, not shared letters", () => {
+    // Four substitutions in ten letters is a similarity of exactly 0.6.
+    expect(isRedundantTranslation("abcdefghij", "abcdZZZZij", "abcdefghij")).toBe(true);
+    // Five substitutions fall below it.
+    expect(isRedundantTranslation("abcdefghij", "abcZZZZZij", "abcdefghij")).toBe(false);
+    // The same letters in another order share every character but are no echo.
+    expect(isRedundantTranslation("abcdefghij", "jihgfedcba", "abcdefghij")).toBe(false);
+  });
+
   it("keeps a genuine short translation while exact short echoes stay redundant", () => {
     // "Non" (fr) vs "No" (en) folds short with similarity 0.667: a real
     // translation, not an echo.
