@@ -932,7 +932,7 @@ fn credit_in_another_script(
     let Some(credit) = candidate
         .artist_name
         .as_deref()
-        .filter(|credit| !normalize(credit).is_empty())
+        .filter(|credit| credit.chars().any(char::is_alphabetic))
     else {
         return false;
     };
@@ -2787,6 +2787,9 @@ mod tests {
         assert!(!confirms_song(&empty, "Via con me", "Paolo Conte"));
         let instrumental = lyrics_of("Via con me", "帕羅康提", "♪ ♪");
         assert!(!confirms_song(&instrumental, "Via con me", "Paolo Conte"));
+        // A credit with no letters is not a script either.
+        let numeric = lyrics_of("Lemon", "12345", "夢ならばどれほどよかったでしょう");
+        assert!(!confirms_song(&numeric, "Lemon", "米津玄師"));
     }
 
     #[test]
