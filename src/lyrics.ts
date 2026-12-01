@@ -450,7 +450,7 @@ function excessCharacters(left: string[], right: string[]) {
   return Math.max(excessLeft, excessRight);
 }
 
-/** Edit distance of two texts, or `limit + 1` once it is known to exceed `limit`. */
+/** Edit distance of two texts, or a value greater than `limit` once it is known to exceed it. */
 function editDistance(left: string[], right: string[], limit: number) {
   // The typed arrays hold the shorter text, so they are as short as possible.
   const [rows, columns] = left.length <= right.length ? [right, left] : [left, right];

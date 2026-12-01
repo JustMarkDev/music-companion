@@ -565,8 +565,8 @@ fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) ->
 
 /// How far a hit's rounded length may be from the playing one for a credit in
 /// another script to be believed: a cover has the same title, not the same
-/// recording. The hit's length is in whole seconds, so a second leaves room for
-/// that rounding.
+/// recording. The hit's length is rounded to whole seconds, up to 500 ms off,
+/// so a second leaves room for that rounding.
 const CROSS_SCRIPT_CONFIRM_TOLERANCE_MS: u64 = 1_000;
 
 /// True when the hit is the playing recording by its length as well as its
@@ -2997,6 +2997,28 @@ mod tests {
         assert!(!ready_without_alternatives(&found, title, artist, duration));
         found.word_timed = true;
         assert!(ready_without_alternatives(&found, title, artist, duration));
+        // The opposite direction is rejected even with non-Latin lyrics: only
+        // the measured direction skips the alternatives.
+        let mut reverse =
+            with_duration(lyrics_of("Song", "別のアーティスト", "歌詞のテキスト"), 200);
+        reverse.word_timed = true;
+        assert!(!ready_without_alternatives(
+            &reverse,
+            "Song",
+            "Some Artist",
+            Some(200_000)
+        ));
+        // A Latin-named artist is rejected even when the hit carries a different
+        // Latin credit, so removing the measured-direction guard fails here.
+        let mut latin_artist =
+            with_duration(lyrics_of("Song", "Some Other Band", "歌詞のテキスト"), 200);
+        latin_artist.word_timed = true;
+        assert!(!ready_without_alternatives(
+            &latin_artist,
+            "Song",
+            "Some Artist",
+            Some(200_000)
+        ));
     }
 
     #[test]

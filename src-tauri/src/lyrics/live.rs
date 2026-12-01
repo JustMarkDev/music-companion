@@ -804,6 +804,8 @@ impl Row {
                 (_, Outcome::Error(_), _) => unison.clone(),
                 _ => lrclib.clone(),
             },
+            // The fuzzer always knows the length; a player may not, and then
+            // production asks the alternatives, the conservative path.
             Outcome::Found(red)
                 if !ready_without_alternatives(
                     &red.raw,
