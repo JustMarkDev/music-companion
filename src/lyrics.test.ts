@@ -776,6 +776,9 @@ describe("isRedundantTranslation", () => {
     // A length that is not a multiple of five: 4/11 is 0.636, 5/11 is 0.545.
     expect(isRedundantTranslation("abcdefghijk", "abcdZZZZijk", "abcdefghijk")).toBe(true);
     expect(isRedundantTranslation("abcdefghijk", "abcdZZZZZjk", "abcdefghijk")).toBe(false);
+    // Repeated characters are counted, not treated as a set of letters.
+    expect(isRedundantTranslation("aaaaaa", "bbbbbb", "aaaaaa")).toBe(false);
+    expect(isRedundantTranslation("aaaaaa", "aaaaab", "aaaaaa")).toBe(true);
     // The same letters in another order share every character but are no echo.
     expect(isRedundantTranslation("abcdefghij", "jihgfedcba", "abcdefghij")).toBe(false);
   });

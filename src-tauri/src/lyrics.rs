@@ -2967,6 +2967,22 @@ mod tests {
             artist,
             Some(256_116)
         ));
+        // Two seconds off passes rank_matches' three-second window but not this
+        // rule's one-second anchor.
+        let mut near = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
+        near.duration = Some(258);
+        near.word_timed = true;
+        assert!(!ready_without_alternatives(
+            &near,
+            title,
+            artist,
+            Some(256_116)
+        ));
+        // The playing length is unknown: there is nothing to anchor the hit to.
+        let mut known_hit = lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう");
+        known_hit.duration = Some(256);
+        known_hit.word_timed = true;
+        assert!(!ready_without_alternatives(&known_hit, title, artist, None));
     }
 
     #[test]
