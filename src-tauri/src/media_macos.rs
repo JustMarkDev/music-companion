@@ -349,17 +349,24 @@ pub fn current_media_state() -> Result<MediaState, String> {
     }
 }
 
-/// `MediaRemote` only reports the system's single now playing app. A browser tab
-/// that was playing earlier keeps that slot until something else plays, so a
-/// running Music or Spotify would stay hidden behind it. Prefer the scriptable
-/// player unless the browser is actually playing and the player is not.
+/// `MediaRemote` only reports the system's single now playing app, which follows
+/// whatever started playing last. A browser tab that was playing earlier keeps
+/// that slot until something else plays, so a running Music or Spotify could stay
+/// hidden behind it. A scriptable player therefore only replaces a browser that is
+/// not playing: a browser that is playing holds the slot because the listener
+/// started it last, and YouTube Music or Spotify on the web must not lose to a
+/// desktop player that merely happens to be running.
 fn scripted_override(reported: &MediaState) -> Option<MediaState> {
     if reported.has_session && !is_browser(&reported.source_app) {
         return None;
     }
     applescript_media_state()
         .ok()
-        .filter(|scripted| scripted.has_session && (scripted.is_playing || !reported.is_playing))
+        .filter(|scripted| prefers_scripted(reported, scripted))
+}
+
+fn prefers_scripted(reported: &MediaState, scripted: &MediaState) -> bool {
+    scripted.has_session && !reported.is_playing
 }
 
 /// Bundle identifier fragments of the common browsers, including their web apps.
@@ -732,7 +739,7 @@ fn run_applescript(script: &str) -> Option<String> {
 mod tests {
     use super::{
         UNIT_SEPARATOR, current_timeline_position, is_browser, media_state_from_adapter,
-        now_playing_script, volume_script,
+        now_playing_script, prefers_scripted, volume_script,
     };
     use std::{
         process::Command,
@@ -768,6 +775,31 @@ mod tests {
         for player in ["com.spotify.client", "com.apple.Music", "com.tidal.desktop"] {
             assert!(!is_browser(player), "{player}");
         }
+    }
+
+    #[test]
+    fn a_playing_browser_is_not_replaced_by_a_scriptable_player() {
+        let browser = |is_playing| super::MediaState {
+            is_playing,
+            ..media_state_from_adapter(
+                &serde_json::json!({
+                    "title": "Song",
+                    "artist": "Artist",
+                    "bundleIdentifier": "com.google.Chrome",
+                    "playing": is_playing,
+                }),
+                0,
+            )
+        };
+        let scripted = |is_playing| super::MediaState {
+            is_playing,
+            ..browser(false)
+        };
+
+        assert!(!prefers_scripted(&browser(true), &scripted(true)));
+        assert!(!prefers_scripted(&browser(true), &scripted(false)));
+        assert!(prefers_scripted(&browser(false), &scripted(true)));
+        assert!(prefers_scripted(&browser(false), &scripted(false)));
     }
 
     #[test]
