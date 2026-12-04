@@ -1,5 +1,6 @@
 use super::MediaState;
 use std::{
+    cmp::Reverse,
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -225,47 +226,54 @@ fn send_media_key(
 pub fn current_media_state() -> windows::core::Result<MediaState> {
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
     let sessions = manager.GetSessions()?;
-    let mut playing_count = 0;
-    let mut available = Vec::new();
 
+    // One session that cannot report its playback (it is closing, or its app
+    // crashed) must not hide every other player, so it is left out instead of
+    // failing the whole read.
+    let mut available = Vec::new();
+    let mut playing_count = 0;
     for index in 0..sessions.Size()? {
-        let session = sessions.GetAt(index)?;
-        let playback = session.GetPlaybackInfo()?;
-        if playback.PlaybackStatus()?
-            == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
-        {
+        let Ok(session) = sessions.GetAt(index) else {
+            continue;
+        };
+        let Some(status) = session_status(&session) else {
+            continue;
+        };
+        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
             playing_count += 1;
         }
-        available.push(session);
+        available.push((session, status));
     }
 
-    // Keep a valid selected music session even when another application
-    // starts playing. Browser videos frequently become Windows' current
-    // session, but must not replace the paused song or its lyrics.
-    // Browsers rank below every other app, so a browser that was the only
-    // session at launch gives way once a music app registers one.
-    let retained = selected_session().filter(session_is_available);
+    let retained = selected_session();
     let current = manager.GetCurrentSession().ok();
-    let playing = current
-        .clone()
-        .filter(session_is_playing)
-        .or_else(|| available.iter().find(|s| session_is_playing(s)).cloned());
-    let is_music = |session: &GlobalSystemMediaTransportControlsSession| !is_browser(session);
-    let selected = retained
-        .clone()
-        .filter(is_music)
-        .or_else(|| {
-            available
-                .iter()
-                .find(|s| is_music(s) && session_is_playing(s))
-                .cloned()
+    let started = observe_playback(&available);
+    let mut candidates = available
+        .iter()
+        .zip(started)
+        .map(|((session, status), started)| Candidate {
+            playing: *status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+            alive: !matches!(
+                *status,
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed
+                    | GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped
+            ),
+            has_media: true,
+            browser: is_browser(session),
+            selected: retained.as_ref() == Some(session),
+            current: current.as_ref() == Some(session),
+            started,
         })
-        .or_else(|| current.clone().filter(is_music))
-        .or_else(|| available.iter().find(|s| is_music(s)).cloned())
-        .or(retained)
-        .or(playing)
-        .or(current);
+        .collect::<Vec<_>>();
+    // With a single session there is nothing to choose between, so only ask for
+    // metadata when it can change the answer.
+    if available.len() > 1 {
+        for (candidate, (session, _)) in candidates.iter_mut().zip(&available) {
+            candidate.has_media = session_has_media(session);
+        }
+    }
 
+    let selected = pick_session(&candidates).map(|index| available[index].0.clone());
     let Some(session) = selected else {
         store_selected_session(None);
         return Ok(MediaState::no_session("No session"));
@@ -305,6 +313,161 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
     })
 }
 
+/// What the overlay knows about one media session when it picks which to follow.
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    playing: bool,
+    /// Not closed or stopped: a session that may still resume.
+    alive: bool,
+    /// Reports a title or an artist.
+    has_media: bool,
+    browser: bool,
+    /// The session the overlay followed on the previous read.
+    selected: bool,
+    /// The session Windows itself considers current.
+    current: bool,
+    /// Order in which the session last began playing; 0 when it was already
+    /// playing before the overlay started watching.
+    started: u64,
+}
+
+/// Chooses the session to follow, so the overlay tracks what the listener is
+/// actually hearing rather than whichever player registered first.
+///
+/// 1. Sessions that report nothing, or that are closed, only count when nothing
+///    better exists.
+/// 2. A playing session beats every idle one, browsers included: YouTube Music
+///    and Spotify on the web are players like any other.
+/// 3. Among playing sessions the one that started last wins, because that is the
+///    one the listener just asked for. Players that were already going when the
+///    overlay started, or that started together, keep the session already
+///    followed, then Windows' current one, then a desktop app over a browser.
+/// 4. With nothing playing the followed session stays on screen, so a paused song
+///    keeps its lyrics; a session that appears paused never takes over.
+fn pick_session(candidates: &[Candidate]) -> Option<usize> {
+    let mut pool = (0..candidates.len()).collect::<Vec<_>>();
+    narrow(&mut pool, |index| candidates[index].has_media);
+    narrow(&mut pool, |index| candidates[index].alive);
+    narrow(&mut pool, |index| candidates[index].playing);
+
+    pool.into_iter().max_by_key(|&index| {
+        let candidate = &candidates[index];
+        let (first, second) = if candidate.playing {
+            (candidate.started, u64::from(candidate.selected))
+        } else {
+            (u64::from(candidate.selected), candidate.started)
+        };
+        (
+            first,
+            second,
+            candidate.current,
+            !candidate.browser,
+            Reverse(index),
+        )
+    })
+}
+
+/// Keeps only the entries `keep` accepts, unless that would leave none.
+fn narrow(pool: &mut Vec<usize>, keep: impl Fn(usize) -> bool) {
+    if pool.iter().any(|&index| keep(index)) {
+        pool.retain(|&index| keep(index));
+    }
+}
+
+/// How a playback status moves the "is it playing" bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Activity {
+    Playing,
+    Idle,
+    /// `Opened` and `Changing` pass between tracks and while buffering, so they
+    /// say nothing about whether the player has started or stopped.
+    Transitional,
+}
+
+fn activity(status: GlobalSystemMediaTransportControlsSessionPlaybackStatus) -> Activity {
+    match status {
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing => Activity::Playing,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused
+        | GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped
+        | GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed => Activity::Idle,
+        _ => Activity::Transitional,
+    }
+}
+
+/// Remembers when each session last began playing, which Windows does not report.
+struct PlayHistory<K> {
+    watching: bool,
+    counter: u64,
+    entries: Vec<(K, bool, u64)>,
+}
+
+impl<K: PartialEq + Clone> PlayHistory<K> {
+    const fn new() -> Self {
+        Self {
+            watching: false,
+            counter: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Records one read and returns, per session, the order in which it last
+    /// began playing. Sessions that were already playing when the first read
+    /// happened have no known start and rank 0, below anything seen starting.
+    fn observe(&mut self, sessions: &[(K, Activity)]) -> Vec<u64> {
+        let mut starts = Vec::with_capacity(sessions.len());
+        for (key, activity) in sessions {
+            let index = self.entries.iter().position(|(known, ..)| known == key);
+            let index = index.unwrap_or_else(|| {
+                // A session met for the first time while already playing began
+                // after the overlay started watching, unless this is the first look.
+                let playing = *activity == Activity::Playing;
+                let started = if playing && self.watching {
+                    self.counter += 1;
+                    self.counter
+                } else {
+                    0
+                };
+                self.entries.push((key.clone(), playing, started));
+                self.entries.len() - 1
+            });
+            let entry = &mut self.entries[index];
+            match activity {
+                Activity::Playing if !entry.1 => {
+                    self.counter += 1;
+                    *entry = (key.clone(), true, self.counter);
+                }
+                Activity::Idle => entry.1 = false,
+                _ => {}
+            }
+            starts.push(entry.2);
+        }
+        // A closed session never comes back, so its history goes with it.
+        self.entries
+            .retain(|(known, ..)| sessions.iter().any(|(key, _)| key == known));
+        self.watching = true;
+        starts
+    }
+}
+
+static PLAY_HISTORY: Mutex<PlayHistory<GlobalSystemMediaTransportControlsSession>> =
+    Mutex::new(PlayHistory::new());
+
+fn observe_playback(
+    sessions: &[(
+        GlobalSystemMediaTransportControlsSession,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    )],
+) -> Vec<u64> {
+    let sessions = sessions
+        .iter()
+        .map(|(session, status)| (session.clone(), activity(*status)))
+        .collect::<Vec<_>>();
+    PLAY_HISTORY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .observe(&sessions)
+}
+
 fn selected_session() -> Option<GlobalSystemMediaTransportControlsSession> {
     SELECTED_SESSION
         .get_or_init(|| Mutex::new(None))
@@ -319,12 +482,24 @@ fn store_selected_session(session: Option<GlobalSystemMediaTransportControlsSess
     }
 }
 
-fn session_is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+fn session_status(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> Option<GlobalSystemMediaTransportControlsSessionPlaybackStatus> {
     session
         .GetPlaybackInfo()
         .and_then(|playback| playback.PlaybackStatus())
-        .is_ok_and(|status| {
-            status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+        .ok()
+}
+
+fn session_has_media(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+    session
+        .TryGetMediaPropertiesAsync()
+        .and_then(|operation| operation.join())
+        .is_ok_and(|properties| {
+            let present = |text: windows::core::Result<windows::core::HSTRING>| {
+                text.is_ok_and(|text| !text.to_string_lossy().trim().is_empty())
+            };
+            present(properties.Title()) || present(properties.Artist())
         })
 }
 
@@ -334,7 +509,8 @@ fn is_browser(session: &GlobalSystemMediaTransportControlsSession) -> bool {
         .is_ok_and(|id| is_browser_app(&id.to_string_lossy()))
 }
 
-/// Matches the app ID WMTC reports for the common browsers.
+/// Matches the app ID WMTC reports for the common browsers. Only a tie-breaker
+/// now: a browser that is playing is followed like any other player.
 // ponytail: substring list; Firefox installs report a path hash, so only its
 // default install is known. Extend the list for other browsers as they surface.
 fn is_browser_app(app_id: &str) -> bool {
@@ -354,10 +530,6 @@ fn is_browser_app(app_id: &str) -> bool {
     ]
     .iter()
     .any(|browser| app_id.contains(browser))
-}
-
-fn session_is_available(session: &GlobalSystemMediaTransportControlsSession) -> bool {
-    session.GetPlaybackInfo().is_ok()
 }
 
 fn timespan_to_ms(value: windows::Foundation::TimeSpan) -> u64 {
@@ -400,7 +572,195 @@ fn current_timeline_position(
 
 #[cfg(test)]
 mod tests {
-    use super::{current_timeline_position, is_browser_app};
+    use super::{
+        Activity, Candidate, PlayHistory, current_timeline_position, is_browser_app, pick_session,
+    };
+
+    const IDLE: Candidate = Candidate {
+        playing: false,
+        alive: true,
+        has_media: true,
+        browser: false,
+        selected: false,
+        current: false,
+        started: 0,
+    };
+
+    fn playing(started: u64) -> Candidate {
+        Candidate {
+            playing: true,
+            started,
+            ..IDLE
+        }
+    }
+
+    fn browser(candidate: Candidate) -> Candidate {
+        Candidate {
+            browser: true,
+            ..candidate
+        }
+    }
+
+    fn followed(candidate: Candidate) -> Candidate {
+        Candidate {
+            selected: true,
+            ..candidate
+        }
+    }
+
+    #[test]
+    fn a_playing_browser_beats_a_paused_desktop_player() {
+        // YouTube Music or Spotify on the web, while the desktop player sits paused.
+        let sessions = [followed(IDLE), browser(playing(0))];
+        assert_eq!(pick_session(&sessions), Some(1));
+    }
+
+    #[test]
+    fn a_playing_desktop_player_beats_a_followed_browser() {
+        // The browser was picked first at login and is now just sitting there.
+        let sessions = [followed(browser(IDLE)), playing(0)];
+        assert_eq!(pick_session(&sessions), Some(1));
+    }
+
+    #[test]
+    fn the_player_that_started_last_wins() {
+        let sessions = [followed(playing(1)), browser(playing(2)), playing(3)];
+        assert_eq!(pick_session(&sessions), Some(2));
+        // Pausing the newest hands the overlay straight back to the one still going.
+        let sessions = [followed(playing(1)), browser(playing(2)), IDLE];
+        assert_eq!(pick_session(&sessions), Some(1));
+    }
+
+    #[test]
+    fn players_already_going_at_launch_keep_the_followed_one() {
+        let sessions = [browser(playing(0)), followed(playing(0)), playing(0)];
+        assert_eq!(pick_session(&sessions), Some(1));
+    }
+
+    #[test]
+    fn players_going_at_launch_prefer_windows_current_then_a_desktop_app() {
+        let current = Candidate {
+            current: true,
+            ..browser(playing(0))
+        };
+        assert_eq!(pick_session(&[playing(0), current]), Some(1));
+        assert_eq!(pick_session(&[browser(playing(0)), playing(0)]), Some(1));
+        assert_eq!(pick_session(&[playing(0), playing(0)]), Some(0));
+    }
+
+    #[test]
+    fn nothing_playing_keeps_the_followed_session_for_its_lyrics() {
+        let sessions = [browser(IDLE), followed(IDLE), IDLE];
+        assert_eq!(pick_session(&sessions), Some(1));
+        // A session appearing paused, even a newer one, does not take over.
+        let newcomer = Candidate { started: 9, ..IDLE };
+        assert_eq!(pick_session(&[followed(browser(IDLE)), newcomer]), Some(0));
+    }
+
+    #[test]
+    fn nothing_playing_and_nothing_followed_prefers_what_played_last() {
+        let sessions = [
+            Candidate { started: 2, ..IDLE },
+            Candidate { started: 5, ..IDLE },
+        ];
+        assert_eq!(pick_session(&sessions), Some(1));
+    }
+
+    #[test]
+    fn a_session_without_metadata_gives_way_to_one_with() {
+        let empty = Candidate {
+            has_media: false,
+            ..followed(IDLE)
+        };
+        assert_eq!(pick_session(&[empty, IDLE]), Some(1));
+        let empty_but_playing = Candidate {
+            has_media: false,
+            ..playing(4)
+        };
+        assert_eq!(pick_session(&[empty_but_playing, IDLE]), Some(1));
+        // With nothing better it is still followed rather than dropped.
+        assert_eq!(pick_session(&[empty]), Some(0));
+    }
+
+    #[test]
+    fn a_closed_session_gives_way_to_a_paused_one() {
+        let closed = Candidate {
+            alive: false,
+            ..followed(IDLE)
+        };
+        assert_eq!(pick_session(&[closed, IDLE]), Some(1));
+    }
+
+    #[test]
+    fn no_sessions_selects_nothing() {
+        assert_eq!(pick_session(&[]), None);
+    }
+
+    #[test]
+    fn remembers_which_session_began_playing_last() {
+        let mut history = PlayHistory::new();
+        // Both already going when the overlay opens: neither has a known start.
+        assert_eq!(
+            history.observe(&[("browser", Activity::Playing), ("app", Activity::Playing)]),
+            [0, 0]
+        );
+        // The app pauses and resumes, so it now started after the browser.
+        history.observe(&[("browser", Activity::Playing), ("app", Activity::Idle)]);
+        assert_eq!(
+            history.observe(&[("browser", Activity::Playing), ("app", Activity::Playing)]),
+            [0, 1]
+        );
+        // Staying in the same state never reorders anything.
+        assert_eq!(
+            history.observe(&[("browser", Activity::Playing), ("app", Activity::Playing)]),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn a_session_met_already_playing_after_launch_counts_as_just_started() {
+        let mut history = PlayHistory::new();
+        history.observe(&[("app", Activity::Playing)]);
+        assert_eq!(
+            history.observe(&[("app", Activity::Playing), ("web", Activity::Playing)]),
+            [0, 1]
+        );
+        // Met paused, it has not started.
+        assert_eq!(
+            history.observe(&[
+                ("app", Activity::Playing),
+                ("web", Activity::Playing),
+                ("other", Activity::Idle)
+            ]),
+            [0, 1, 0]
+        );
+    }
+
+    #[test]
+    fn buffering_between_tracks_does_not_count_as_a_new_start() {
+        let mut history = PlayHistory::new();
+        history.observe(&[("music", Activity::Playing), ("video", Activity::Idle)]);
+        history.observe(&[("music", Activity::Playing), ("video", Activity::Playing)]);
+        // The music player moves to its next track while the video keeps going.
+        history.observe(&[
+            ("music", Activity::Transitional),
+            ("video", Activity::Playing),
+        ]);
+        assert_eq!(
+            history.observe(&[("music", Activity::Playing), ("video", Activity::Playing)]),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn forgets_sessions_that_went_away() {
+        let mut history = PlayHistory::new();
+        history.observe(&[("a", Activity::Idle)]);
+        history.observe(&[("a", Activity::Playing)]);
+        history.observe(&[]);
+        // The same player coming back is a new session with a fresh start.
+        assert_eq!(history.observe(&[("a", Activity::Playing)]), [2]);
+    }
 
     #[test]
     fn recognises_browsers_but_not_music_apps() {
