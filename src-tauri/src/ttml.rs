@@ -344,6 +344,7 @@ fn capitalize_first_letter(mut text: LineText) -> LineText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     const HEAD: &str = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">"#;
 
@@ -357,6 +358,11 @@ mod tests {
 
     fn texts(segments: &[Segment]) -> Vec<&str> {
         segments.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// A TTML clock value in seconds for a time in milliseconds.
+    fn clock_ms(milliseconds: u64) -> String {
+        format!("{}.{:03}", milliseconds / 1_000, milliseconds % 1_000)
     }
 
     #[test]
@@ -574,5 +580,118 @@ mod tests {
         assert_eq!(parse_time("0:01:02.5"), Some(62_500));
         assert_eq!(parse_time("12s"), Some(12_000));
         assert_eq!(parse_time("soon"), None);
+    }
+
+    proptest! {
+        #[test]
+        fn generated_clock_values_are_read_exactly(
+            minutes in 0u64..=59,
+            seconds in 0u64..=59,
+            millis in 0u64..=999,
+        ) {
+            let clock = format!("{minutes}:{seconds:02}.{millis:03}");
+            prop_assert_eq!(
+                parse_time(&clock),
+                Some(minutes * 60_000 + seconds * 1_000 + millis)
+            );
+            prop_assert_eq!(
+                parse_time(&format!("1:{minutes:02}:{seconds:02}.{millis:03}")),
+                Some(3_600_000 + minutes * 60_000 + seconds * 1_000 + millis)
+            );
+        }
+
+        #[test]
+        fn clock_parsing_ignores_surrounding_whitespace(text in any::<String>()) {
+            prop_assert_eq!(parse_time(&format!(" \t{text}\n")), parse_time(&text));
+        }
+
+        #[test]
+        fn arbitrary_text_never_produces_a_broken_line_clock(document in any::<String>()) {
+            if let Some(lyrics) = parse(&document) {
+                prop_assert!(!lyrics.lines.is_empty());
+                for line in &lyrics.lines {
+                    prop_assert!(line.start_ms <= line.end_ms);
+                    for segment in line.text.segments.iter().chain(&line.text.background) {
+                        prop_assert!(segment.start_ms <= segment.end_ms);
+                        prop_assert!(!segment.text.is_empty());
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn generated_line_timed_files_keep_each_line_and_its_bounds(
+            words in prop::collection::vec("[A-Za-z]{1,12}", 1..=6),
+            line_count in 1usize..=6,
+        ) {
+            let text = words.join(" ");
+            let mut ttml = String::from(HEAD);
+            ttml.push_str("<body><div>");
+            let mut expected = Vec::new();
+            for index in 0..line_count {
+                let start_ms = 1_000 + index as u64 * 4_000;
+                let end_ms = start_ms + 3_000;
+                ttml.push_str(&format!(
+                    r#"<p begin="{}" end="{}">{text}</p>"#,
+                    clock_ms(start_ms),
+                    clock_ms(end_ms)
+                ));
+                expected.push((start_ms, end_ms));
+            }
+            ttml.push_str("</div></body></tt>");
+
+            let lyrics = parse(&ttml).expect("generated TTML has lyrics");
+            prop_assert_eq!(lyrics.lines.len(), line_count);
+            prop_assert!(!lyrics.is_word_timed());
+            for (line, (start_ms, end_ms)) in lyrics.lines.iter().zip(&expected) {
+                prop_assert_eq!((line.start_ms, line.end_ms), (*start_ms, *end_ms));
+                prop_assert_eq!(line.text.segments.len(), 1);
+                let segment = &line.text.segments[0];
+                prop_assert_eq!((segment.start_ms, segment.end_ms), (*start_ms, *end_ms));
+                prop_assert_eq!(segment.text.as_str(), text.as_str());
+            }
+        }
+
+        #[test]
+        fn generated_word_spans_keep_the_words_and_their_spacing(
+            words in prop::collection::vec("[A-Za-z]{1,10}", 2..=8),
+        ) {
+            let mut ttml = String::from(HEAD);
+            ttml.push_str(r#"<body><div><p begin="1.000" end="9.000">"#);
+            for (index, word) in words.iter().enumerate() {
+                let start_ms = 1_000 + index as u64 * 1_000;
+                let end_ms = start_ms + 900;
+                ttml.push_str(&format!(
+                    r#"<span begin="{}" end="{}">{word}</span>"#,
+                    clock_ms(start_ms),
+                    clock_ms(end_ms)
+                ));
+                if index + 1 < words.len() {
+                    ttml.push(' ');
+                }
+            }
+            ttml.push_str("</p></div></body></tt>");
+
+            let lyrics = parse(&ttml).expect("generated TTML has lyrics");
+            let line = &lyrics.lines[0];
+            prop_assert!(lyrics.is_word_timed());
+            prop_assert_eq!(line.text.segments.len(), words.len());
+            let joined = line
+                .text
+                .segments
+                .iter()
+                .map(|segment| segment.text.as_str())
+                .collect::<String>();
+            prop_assert_eq!(joined, words.join(" "));
+            for pair in line.text.segments.windows(2) {
+                prop_assert!(pair[0].start_ms <= pair[1].start_ms);
+                prop_assert!(pair[0].end_ms <= pair[1].start_ms);
+            }
+            for segment in &line.text.segments {
+                prop_assert!(line.start_ms <= segment.start_ms);
+                prop_assert!(segment.start_ms <= segment.end_ms);
+                prop_assert!(segment.end_ms <= line.end_ms);
+            }
+        }
     }
 }

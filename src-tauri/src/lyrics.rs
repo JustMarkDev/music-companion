@@ -2552,6 +2552,7 @@ mod live;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn tags_are_cleaned_the_way_the_providers_write_them() {
@@ -4565,5 +4566,129 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    fn lrc_stamp(minutes: u64, seconds: u64, centis: u64) -> String {
+        format!("{minutes:02}:{seconds:02}.{centis:02}")
+    }
+
+    proptest! {
+        #[test]
+        fn generated_lrc_stamps_read_as_their_minutes_and_seconds(
+            minutes in 0u64..=999,
+            seconds in 0u64..=59,
+            centis in 0u64..=99,
+        ) {
+            prop_assert_eq!(
+                parse_lrc_stamp(&lrc_stamp(minutes, seconds, centis)),
+                Some(minutes * 60_000 + seconds * 1_000 + centis * 10)
+            );
+        }
+
+        #[test]
+        fn enhanced_lrc_word_stamps_are_removed_between_words(
+            words in prop::collection::vec("[A-Za-z]{1,10}", 1..=10),
+        ) {
+            let enhanced = words
+                .iter()
+                .enumerate()
+                .map(|(index, word)| format!("<{}>{word}", lrc_stamp(0, index as u64, 0)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            prop_assert_eq!(strip_lrc_word_stamps(&enhanced), words.join(" "));
+        }
+
+        #[test]
+        fn arbitrary_text_never_produces_a_broken_lyrics_timeline(text in any::<String>()) {
+            if let Some(lyrics) = parse_lrc(&text, None) {
+                prop_assert!(!lyrics.lines.is_empty());
+                for line in &lyrics.lines {
+                    prop_assert!(line.start_ms <= line.end_ms);
+                    prop_assert_eq!(line.text.segments.len(), 1);
+                    let segment = &line.text.segments[0];
+                    prop_assert_eq!(
+                        (segment.start_ms, segment.end_ms),
+                        (line.start_ms, line.end_ms)
+                    );
+                    prop_assert!(!segment.text.is_empty());
+                }
+                for pair in lyrics.lines.windows(2) {
+                    prop_assert!(pair[0].start_ms <= pair[1].start_ms);
+                    prop_assert!(pair[0].end_ms <= pair[1].start_ms);
+                }
+            }
+        }
+
+        #[test]
+        fn generated_lrc_files_keep_their_stamps_and_lengths(
+            stamps in prop::collection::vec((0u64..=59, 0u64..=59, 0u64..=99), 1..=12),
+            words in prop::collection::vec("[A-Za-z]{1,10}", 1..=12),
+            duration_seconds in prop::option::of(0u64..=10_000),
+        ) {
+            let mut stamps = stamps;
+            stamps.sort_unstable();
+            stamps.dedup();
+
+            let mut lrc = String::new();
+            let mut expected = Vec::new();
+            for (index, (minutes, seconds, centis)) in stamps.iter().enumerate() {
+                let text = format!("{} {index}", words[index % words.len()]);
+                let start_ms = minutes * 60_000 + seconds * 1_000 + centis * 10;
+                lrc.push_str(&format!(
+                    "[{}] {text}\n",
+                    lrc_stamp(*minutes, *seconds, *centis)
+                ));
+                expected.push((start_ms, text));
+            }
+            let last_start_ms = expected.last().map(|(start_ms, _)| *start_ms).unwrap();
+            let duration = duration_seconds.map(|seconds| seconds as f64);
+            let last_end_ms = duration
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .map(|seconds| (seconds * 1_000.0).round() as u64)
+                .unwrap_or(last_start_ms + 5_000)
+                .max(last_start_ms);
+
+            let lyrics = parse_lrc(&lrc, duration).expect("generated LRC has lyrics");
+            prop_assert_eq!(lyrics.lines.len(), expected.len());
+            for (index, line) in lyrics.lines.iter().enumerate() {
+                let (start_ms, text) = &expected[index];
+                let end_ms = expected
+                    .get(index + 1)
+                    .map(|(next_ms, _)| *next_ms)
+                    .unwrap_or(last_end_ms);
+                prop_assert_eq!((line.start_ms, line.end_ms), (*start_ms, end_ms));
+                prop_assert_eq!(line.text.segments.len(), 1);
+                let segment = &line.text.segments[0];
+                prop_assert_eq!((segment.start_ms, segment.end_ms), (*start_ms, end_ms));
+                prop_assert_eq!(segment.text.as_str(), text.as_str());
+            }
+        }
+
+        #[test]
+        fn duration_distance_is_measured_in_whole_milliseconds(
+            candidate in 0.0f64..=10_000.0,
+            expected in 0u64..=10_000_000,
+        ) {
+            let rounded = (candidate * 1_000.0).round() as u64;
+            prop_assert_eq!(
+                duration_difference_ms(Some(candidate), Some(expected)),
+                rounded.abs_diff(expected)
+            );
+            prop_assert_eq!(duration_difference_ms(None, Some(expected)), u64::MAX);
+            prop_assert_eq!(duration_difference_ms(Some(candidate), None), 0);
+        }
+
+        #[test]
+        fn the_three_second_window_is_the_only_length_match(
+            candidate in 0.0f64..=10_000.0,
+            expected in 0u64..=10_000_000,
+        ) {
+            let within_window =
+                duration_difference_ms(Some(candidate), Some(expected)) <= 3_000;
+            prop_assert_eq!(
+                duration_matches(Some(candidate), Some(expected)),
+                within_window
+            );
+        }
     }
 }
