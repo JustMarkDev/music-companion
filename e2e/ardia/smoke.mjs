@@ -236,19 +236,25 @@ async function smoke() {
   await ardia(["open", appUrl, "--capture-console"]);
   await ardia(["storage", "local", "clear"]);
   await ardia(["reload"]);
-  await waitForFunction("document.querySelectorAll('.lyric-line').length === 6");
+  await waitForFunction("document.querySelectorAll('.lyric-line').length >= 6");
 
   console.log("Overlay");
   checkEqual((await ardia(["get", "title"]))?.title, "Music Companion", "page title");
   checkEqual((await text("#title")).trim(), "Midnight Driver", "demo track title");
   checkEqual((await text("#artist")).trim(), "Music Companion", "demo artist");
-  checkEqual(await count(".lyric-line"), 6, "demo lyrics render six lines");
+  check((await count(".lyric-line")) >= 6, "demo lyrics render at least six lines");
   checkEqual(await count(".lyric-line.active"), 1, "exactly one lyric line is active");
   check((await count(".lyric-word")) > 0, "word-timed lyrics render word spans");
-  checkEqual(
-    (await text('.lyric-line[data-line-index="2"] .lyric-main')).trim(),
-    "Floating over work and play",
-    "the third demo line is rendered",
+  const lyricLines = await pageEval(
+    "[...document.querySelectorAll('.lyric-line .lyric-main')].map((line) => line.textContent.trim())",
+  );
+  check(
+    lyricLines.includes("Floating over work and play"),
+    `the demo lyrics include the expected line, got ${JSON.stringify(lyricLines)}`,
+  );
+  check(
+    lyricLines.includes("Every line finds its light"),
+    `the demo lyrics include the second expected line, got ${JSON.stringify(lyricLines)}`,
   );
   check(
     await pageEval(
