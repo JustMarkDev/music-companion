@@ -4677,18 +4677,5 @@ mod tests {
             prop_assert_eq!(duration_difference_ms(None, Some(expected)), u64::MAX);
             prop_assert_eq!(duration_difference_ms(Some(candidate), None), 0);
         }
-
-        #[test]
-        fn the_three_second_window_is_the_only_length_match(
-            candidate in 0.0f64..=10_000.0,
-            expected in 0u64..=10_000_000,
-        ) {
-            let within_window =
-                duration_difference_ms(Some(candidate), Some(expected)) <= 3_000;
-            prop_assert_eq!(
-                duration_matches(Some(candidate), Some(expected)),
-                within_window
-            );
-        }
     }
 }

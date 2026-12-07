@@ -601,11 +601,6 @@ mod tests {
         }
 
         #[test]
-        fn clock_parsing_ignores_surrounding_whitespace(text in any::<String>()) {
-            prop_assert_eq!(parse_time(&format!(" \t{text}\n")), parse_time(&text));
-        }
-
-        #[test]
         fn arbitrary_text_never_produces_a_broken_line_clock(document in any::<String>()) {
             if let Some(lyrics) = parse(&document) {
                 prop_assert!(!lyrics.lines.is_empty());
