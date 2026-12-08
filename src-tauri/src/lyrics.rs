@@ -601,7 +601,8 @@ fn track_title_score(candidate: &Candidate, normalized_title: &str, normalized_a
         .as_deref()
         .map(|title| {
             let credited = without_feature_credit(title).map_or(0, |plain| score_of(&plain));
-            score_of(title).max(credited)
+            let released = base_title(title).map_or(0, |base| score_of(&base));
+            score_of(title).max(credited).max(released)
         })
         .unwrap_or_default()
 }
@@ -1159,10 +1160,17 @@ fn is_release_label(label: &str) -> bool {
     }
     matches!(
         words.next(),
-        Some("feat" | "ft" | "featuring" | "with" | "prod")
+        Some("feat" | "ft" | "featuring" | "with" | "prod" | "from")
     ) || label
         .split_whitespace()
         .any(|word| word.starts_with("remaster") || matches!(word, "mono" | "stereo" | "deluxe"))
+        || [
+            " original score ",
+            " original soundtrack ",
+            " original motion picture ",
+        ]
+        .iter()
+        .any(|marker| format!(" {label} ").contains(marker))
         || [" bonus track ", " radio edit "]
             .iter()
             .any(|marker| format!(" {label} ").contains(marker))
@@ -1921,6 +1929,10 @@ struct LrclibTrack {
     /// Seconds.
     duration: Option<f64>,
     synced_lyrics: Option<String>,
+    #[serde(default, rename = "lyricsfile")]
+    lyrics_file: Option<String>,
+    #[serde(default)]
+    has_word_sync: bool,
 }
 
 /// One `/api/search` query: the tracks LRCLIB lists for a title and artist.
@@ -1932,6 +1944,25 @@ async fn lrclib_search(
     let mut params = vec![("track_name", title)];
     params.extend(artist.map(|artist| ("artist_name", artist)));
     let url = request_url("LRCLIB search", "https://lrclib.net/api/search", &params)?;
+    lrclib_tracks(client, url).await
+}
+
+async fn lrclib_text_search(
+    client: &reqwest::Client,
+    query: &str,
+) -> Result<Vec<LrclibTrack>, String> {
+    let url = request_url(
+        "LRCLIB search",
+        "https://lrclib.net/api/search",
+        &[("q", query)],
+    )?;
+    lrclib_tracks(client, url).await
+}
+
+async fn lrclib_tracks(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+) -> Result<Vec<LrclibTrack>, String> {
     let response = client
         .get(url)
         .send()
@@ -1972,10 +2003,17 @@ fn pick_lrclib_lyrics(
                 album_name: track.album_name,
                 duration: track.duration,
             };
-            (candidate, track.synced_lyrics)
+            (
+                candidate,
+                track.synced_lyrics,
+                track.lyrics_file,
+                track.has_word_sync,
+            )
         })
-        .filter(|(candidate, synced)| {
-            synced.as_deref().is_some_and(|lrc| !lrc.trim().is_empty())
+        .filter(|(candidate, synced, lyrics_file, has_word_sync)| {
+            (*has_word_sync
+                || synced.as_deref().is_some_and(|lrc| !lrc.trim().is_empty())
+                || lyrics_file.is_some())
                 && length.admits(candidate.duration)
                 && titles.iter().any(|title| {
                     track_title_score(candidate, title, &normalized_artist) == 4
@@ -1989,7 +2027,7 @@ fn pick_lrclib_lyrics(
     let mut matching = matching;
     drop_ambiguous(
         &mut matching,
-        |(candidate, _)| candidate,
+        |(candidate, _, _, _)| candidate,
         &normalized_artist,
     );
     // LRCLIB holds the same recording more than once, some with the lyrics in
@@ -1998,8 +2036,17 @@ fn pick_lrclib_lyrics(
     let japanese_song = has_japanese_script(title) || has_japanese_script(artist);
     let mut parsed = matching
         .into_iter()
-        .filter_map(|(candidate, synced)| {
-            let lyrics = parse_lrc(&synced?, candidate.duration)?;
+        .filter_map(|(candidate, synced, lyrics_file, has_word_sync)| {
+            let lyrics = lyrics_file
+                .as_deref()
+                .filter(|_| has_word_sync)
+                .and_then(parse_lyricsfile)
+                .or_else(|| {
+                    synced
+                        .as_deref()
+                        .and_then(|lrc| parse_lrc(lrc, candidate.duration))
+                })
+                .or_else(|| lyrics_file.as_deref().and_then(parse_lyricsfile))?;
             Some((candidate, lyrics))
         })
         .collect::<Vec<_>>();
@@ -2008,6 +2055,7 @@ fn pick_lrclib_lyrics(
             japanese_song && !lyrics_have_japanese(lyrics),
             // Some files hold only the first verse; a whole song is better.
             !covers_song(lyrics, candidate.duration),
+            !lyrics.is_word_timed(),
             duration_difference_ms(candidate.duration, Some(length.target_ms())),
         )
     });
@@ -2159,6 +2207,7 @@ async fn fetch_lrclib(
     };
     let (title, artist) = (clean_tag(title), clean_artist(artist));
     let started_at = std::time::Instant::now();
+    let text_query = format!("{title} {artist}").trim().to_string();
     let mut failure = None;
     for query in lrclib_queries(&title, &artist) {
         let (search_title, search_artist) = &query.search;
@@ -2169,21 +2218,57 @@ async fn fetch_lrclib(
                 } else {
                     Length::Exactly(duration_ms)
                 };
-                if let Some((candidate, lyrics)) =
+                let Some((candidate, lyrics)) =
                     pick_lrclib_lyrics(tracks, &query.title, &query.artist, length)
-                {
-                    println!(
-                        "[latency] lrclib total={}ms track={:?}",
-                        started_at.elapsed().as_millis(),
-                        candidate.track_name
-                    );
-                    return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+                else {
+                    continue;
+                };
+                if !lyrics.is_word_timed() {
+                    match lrclib_text_search(client, &text_query).await {
+                        Ok(tracks) => {
+                            if let Some((candidate, lyrics)) =
+                                pick_lrclib_lyrics(tracks, &query.title, &query.artist, length)
+                                    .filter(|(_, lyrics)| lyrics.is_word_timed())
+                            {
+                                println!(
+                                    "[latency] lrclib total={}ms track={:?}",
+                                    started_at.elapsed().as_millis(),
+                                    candidate.track_name
+                                );
+                                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+                            }
+                        }
+                        Err(error) if error.contains("429") => return Err(error),
+                        Err(_) => {}
+                    }
                 }
+                println!(
+                    "[latency] lrclib total={}ms track={:?}",
+                    started_at.elapsed().as_millis(),
+                    candidate.track_name
+                );
+                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
             }
             // Asking on only makes the limit last: retry the lookup later.
             Err(error) if error.contains("429") => return Err(error),
             Err(error) => failure = Some(error),
         }
+    }
+    match lrclib_text_search(client, &text_query).await {
+        Ok(tracks) => {
+            if let Some((candidate, lyrics)) =
+                pick_lrclib_lyrics(tracks, &title, &artist, Length::Exactly(duration_ms))
+            {
+                println!(
+                    "[latency] lrclib total={}ms track={:?}",
+                    started_at.elapsed().as_millis(),
+                    candidate.track_name
+                );
+                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+            }
+        }
+        Err(error) if error.contains("429") => return Err(error),
+        Err(error) => failure = Some(error),
     }
     println!(
         "[latency] lrclib total={}ms no match",
@@ -2440,6 +2525,103 @@ async fn fetch_unison(
     failure.map_or(Ok(None), Err)
 }
 
+#[derive(Deserialize)]
+struct LyricsFile {
+    version: String,
+    #[serde(default)]
+    lines: Vec<LyricsFileLine>,
+}
+
+#[derive(Deserialize)]
+struct LyricsFileLine {
+    text: String,
+    start_ms: u64,
+    #[serde(default)]
+    end_ms: Option<u64>,
+    #[serde(default)]
+    words: Vec<LyricsFileWord>,
+}
+
+#[derive(Deserialize)]
+struct LyricsFileWord {
+    text: String,
+    start_ms: u64,
+    #[serde(default)]
+    end_ms: Option<u64>,
+}
+
+fn parse_lyricsfile(yaml: &str) -> Option<Lyrics> {
+    let file: LyricsFile = serde_yaml_ng::from_str(yaml).ok()?;
+    if file.version != "1.0" {
+        return None;
+    }
+    let mut entries = file.lines;
+    entries.sort_by_key(|line| line.start_ms);
+    let lines = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let end_ms = line
+                .end_ms
+                .filter(|end_ms| *end_ms >= line.start_ms)
+                .or_else(|| entries.get(index + 1).map(|next| next.start_ms))
+                .or_else(|| {
+                    line.words
+                        .iter()
+                        .map(|word| word.end_ms.unwrap_or(word.start_ms))
+                        .max()
+                })
+                .unwrap_or_else(|| line.start_ms.saturating_add(5_000))
+                .max(line.start_ms);
+            let words = line
+                .words
+                .iter()
+                .filter(|word| !word.text.trim().is_empty())
+                .collect::<Vec<_>>();
+            let mut segments = words
+                .iter()
+                .enumerate()
+                .map(|(index, word)| {
+                    let end_ms = word
+                        .end_ms
+                        .filter(|end_ms| *end_ms >= word.start_ms)
+                        .or_else(|| words.get(index + 1).map(|next| next.start_ms))
+                        .unwrap_or(end_ms)
+                        .max(word.start_ms);
+                    Segment {
+                        start_ms: word.start_ms,
+                        end_ms,
+                        text: word.text.clone(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            if segments.is_empty() {
+                let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return None;
+                }
+                segments.push(Segment {
+                    start_ms: line.start_ms,
+                    end_ms,
+                    text,
+                });
+            }
+            Some(Line {
+                start_ms: line.start_ms,
+                end_ms,
+                voice: 0,
+                text: LineText {
+                    segments,
+                    background: Vec::new(),
+                },
+                romanized: None,
+                translation: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    (!lines.is_empty()).then_some(Lyrics { lines })
+}
+
 /// Parses LRC text: `[mm:ss.xx]` stamps (a line may carry several) before the
 /// text. Tags such as `[ar:Artist]` and word stamps such as `<00:10.50>` are
 /// dropped. Each line ends where the next stamped one starts, and an empty
@@ -2583,6 +2765,14 @@ mod tests {
         );
         assert_eq!(base_title("Video Killed the Radio Star"), None);
         assert_eq!(base_title("Lemon (Live)"), None);
+        assert_eq!(
+            base_title("Flower In A Hurricane [from GTAVI]").as_deref(),
+            Some("Flower In A Hurricane")
+        );
+        assert_eq!(
+            base_title("Starting From Zero (feat. Michael McDonald)").as_deref(),
+            Some("Starting From Zero")
+        );
     }
 
     #[test]
@@ -3668,6 +3858,8 @@ mod tests {
             album_name: None,
             duration,
             synced_lyrics: lrc.map(str::to_string),
+            lyrics_file: None,
+            has_word_sync: false,
         }
     }
 
@@ -3707,6 +3899,94 @@ mod tests {
     fn lrc_without_text_has_no_lyrics() {
         assert!(parse_lrc("[ar:Someone]\n[00:01.00]\n", None).is_none());
         assert!(parse_lrc("just words", None).is_none());
+    }
+
+    #[test]
+    fn a_lyricsfile_times_its_words_and_ends_each_where_the_next_starts() {
+        let lyrics = parse_lyricsfile(
+            "version: '1.0'\nlines:\n- text: 'Only love never hesitates'\n  start_ms: 1000\n  end_ms: 4000\n  words:\n  - text: 'Only '\n    start_ms: 1000\n  - text: 'love '\n    start_ms: 1500\n  - text: 'never '\n    start_ms: 2000\n  - text: hesitates\n    start_ms: 2500\n",
+        )
+        .unwrap();
+
+        assert!(lyrics.is_word_timed());
+        let line = &lyrics.lines[0];
+        assert_eq!((line.start_ms, line.end_ms), (1_000, 4_000));
+        let segments = &line.text.segments;
+        assert_eq!(segments.len(), 4);
+        assert_eq!((segments[0].start_ms, segments[0].end_ms), (1_000, 1_500));
+        assert_eq!((segments[3].start_ms, segments[3].end_ms), (2_500, 4_000));
+        assert_eq!(
+            segments
+                .iter()
+                .map(|segment| segment.text.as_str())
+                .collect::<String>(),
+            "Only love never hesitates"
+        );
+    }
+
+    #[test]
+    fn a_lyricsfile_without_word_timing_is_read_line_by_line() {
+        let lyrics =
+            parse_lyricsfile("version: '1.0'\nlines:\n- text: 'A line'\n  start_ms: 1000\n- text: 'Another'\n  start_ms: 3000\n")
+                .unwrap();
+
+        assert!(!lyrics.is_word_timed());
+        assert_eq!(lyrics.lines[0].end_ms, 3_000);
+        assert_eq!(lyrics.lines[0].text.segments[0].text, "A line");
+        assert_eq!(lyrics.lines[1].text.segments[0].text, "Another");
+    }
+
+    #[test]
+    fn a_lyricsfile_of_a_version_this_app_does_not_know_is_not_read() {
+        assert!(
+            parse_lyricsfile("version: '2.0'\nlines:\n- text: 'A line'\n  start_ms: 0\n").is_none()
+        );
+        assert!(parse_lyricsfile("lines: []").is_none());
+        assert!(parse_lyricsfile("not a lyricsfile").is_none());
+    }
+
+    #[test]
+    fn lrclib_prefers_a_word_synced_record_of_the_same_recording() {
+        let lrc = "[00:01.00] You and me\n[00:03.00] We got an understanding";
+        let lyricsfile = "version: '1.0'\nlines:\n- text: 'You and me'\n  start_ms: 1000\n  end_ms: 3000\n  words:\n  - text: 'You '\n    start_ms: 1000\n  - text: me\n    start_ms: 2000\n- text: 'We got an understanding'\n  start_ms: 3000\n  end_ms: 5000\n  words:\n  - text: 'We '\n    start_ms: 3000\n  - text: 'got '\n    start_ms: 3400\n  - text: 'an '\n    start_ms: 3800\n  - text: understanding\n    start_ms: 4200\n";
+        let mut word_synced = lrclib_track("Starting From Zero", "Justice", Some(191.0), Some(lrc));
+        word_synced.lyrics_file = Some(lyricsfile.to_string());
+        word_synced.has_word_sync = true;
+        let line_synced = lrclib_track("Starting From Zero", "Justice", Some(190.0), Some(lrc));
+
+        let (_, lyrics) = pick_lrclib_lyrics(
+            vec![line_synced, word_synced],
+            "Starting From Zero",
+            "Justice",
+            Length::Exactly(190_000),
+        )
+        .unwrap();
+
+        assert!(lyrics.is_word_timed());
+    }
+
+    #[test]
+    fn a_soundtrack_label_does_not_stop_a_unison_match() {
+        let entries = vec![unison_entry(
+            12793,
+            "Flower In A Hurricane [from GTAVI] (feat. King Gizzard & the Lizard Wizard)",
+            "Justice, Tame Impala, SZA, Grand Theft Auto VI",
+            "Flower In A Hurricane (feat. Tame Impala, SZA, King Gizzard & the Lizard Wizard) [from GTAVI]",
+            225.0,
+            "richsync",
+        )];
+
+        let picked = pick_unison_entries(
+            entries,
+            "Flower In A Hurricane (feat. Tame Impala, SZA, King Gizzard & The Lizard Wizard)",
+            "Justice",
+            Length::Exactly(224_000),
+        );
+
+        assert_eq!(
+            picked.iter().map(|(_, entry)| entry.id).collect::<Vec<_>>(),
+            [12793]
+        );
     }
 
     #[test]
