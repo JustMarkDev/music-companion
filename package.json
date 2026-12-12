@@ -21,7 +21,8 @@
     "fuzz:lyrics": "cargo test --manifest-path src-tauri/Cargo.toml --locked lyrics::live::live_fuzz -- --ignored --nocapture",
     "probe:lyrics": "cargo test --manifest-path src-tauri/Cargo.toml --locked lyrics::live::probe -- --ignored --nocapture",
     "tauri": "tauri",
-    "prepare": "vp config"
+    "prepare": "vp config",
+    "test:tear": "tear test src/lyrics-cache.tear.ts --runs 200"
   },
   "dependencies": {
     "@fontsource-variable/nunito": "^5.3.0",
@@ -30,6 +31,7 @@
     "@tauri-apps/plugin-global-shortcut": "^2.4.1"
   },
   "devDependencies": {
+    "@anomaly/tear": "^0.3.1",
     "@tauri-apps/cli": "^2.12.4",
     "@voidzero-dev/vite-plus-core": "^1.6.0",
     "typescript": "^7.0.2",

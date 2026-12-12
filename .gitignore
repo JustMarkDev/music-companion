@@ -12,3 +12,4 @@ src-tauri/resources/macos/
 .DS_Store
 Thumbs.db
 .vitest/
+.tear-failures/
