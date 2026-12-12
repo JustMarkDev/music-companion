@@ -33,13 +33,13 @@
     "@tauri-apps/cli": "^2.13.0",
     "@voidzero-dev/vite-plus-core": "^8.3.8001",
     "typescript": "^7.0.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
     "vite-plus": "1.8.0"
   },
   "overrides": {
     "nanoid": "^3.3.16",
     "postcss": "^8.5.23",
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
   },
   "devEngines": {
     "packageManager": {
