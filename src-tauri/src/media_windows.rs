@@ -23,7 +23,7 @@ static SELECTED_SESSION: OnceLock<Mutex<Option<GlobalSystemMediaTransportControl
 
 struct SessionSubscription {
     session: GlobalSystemMediaTransportControlsSession,
-    // windows 0.62 represents event registration tokens as plain i64.
+    // Windows represents event registration tokens as plain i64.
     _media_properties_token: i64,
     _playback_info_token: i64,
     _timeline_properties_token: i64,
@@ -215,11 +215,7 @@ fn send_media_key(
     if sent == inputs.len() as u32 {
         Ok(())
     } else {
-        Err(windows::core::Error::from_hresult(
-            windows::core::HRESULT::from_win32(unsafe {
-                windows::Win32::Foundation::GetLastError().0
-            }),
-        ))
+        Err(windows::core::Error::from_thread())
     }
 }
 
@@ -292,7 +288,7 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         .and_then(|value| value.Value().ok());
     let position_ms = current_timeline_position(
         timeline_position_ms,
-        timeline.LastUpdatedTime()?.UniversalTime,
+        timeline.LastUpdatedTime()?.ticks(),
         windows_now_ms(),
         playback_rate.unwrap_or(1.0),
         status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
@@ -533,10 +529,10 @@ fn is_browser_app(app_id: &str) -> bool {
 }
 
 fn timespan_to_ms(value: windows::Foundation::TimeSpan) -> u64 {
-    if value.Duration <= 0 {
+    if value.duration <= 0 {
         return 0;
     }
-    (value.Duration / 10_000) as u64
+    (value.duration / 10_000) as u64
 }
 
 fn windows_now_ms() -> u64 {
