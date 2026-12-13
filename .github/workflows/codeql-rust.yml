@@ -38,7 +38,7 @@ jobs:
   analyze-rust:
     name: Analyze (rust)
     needs: detect-changes
-    if: github.event_name != 'pull_request' || (needs.detect-changes.result == 'success' && needs.detect-changes.outputs.rust == 'true')
+    if: always() && (github.event_name != 'pull_request' || (needs.detect-changes.result == 'success' && needs.detect-changes.outputs.rust == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
