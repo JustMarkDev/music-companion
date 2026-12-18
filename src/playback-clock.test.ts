@@ -135,6 +135,29 @@ describe("PlaybackClock", () => {
     });
   });
 
+  it("does not confirm a post-pause jump from a discontinuity seen before the pause", () => {
+    const clock = new PlaybackClock(0, 0);
+    clock.apply(sample({ positionMs: 0 }), sample({ positionMs: 23_000 }), true, 1_000, false);
+    clock.apply(
+      sample({ positionMs: 23_000 }),
+      sample({ isPlaying: false, status: "Paused", positionMs: 0 }),
+      true,
+      2_000,
+      false,
+    );
+
+    const resumed = clock.apply(
+      sample({ isPlaying: false, status: "Paused", positionMs: 0 }),
+      sample({ positionMs: 34_000 }),
+      true,
+      12_000,
+      false,
+    );
+
+    expect(resumed.usedLivePosition).toBe(true);
+    expect(resumed.selectedPositionMs).toBe(0);
+  });
+
   describe("a playing sample that lags a little behind the clock", () => {
     it("is held, even from a media event, so the lyrics do not step back", () => {
       // 44.5 s on the clock, but a republished timeline reports 43.4 s.

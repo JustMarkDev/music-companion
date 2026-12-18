@@ -48,7 +48,7 @@ jobs:
           frontend=false
           native=false
 
-          if grep -Eq '^(src/|index\.html$|package\.json$|bun\.lock$|tsconfig\.json$|vite\.config\.ts$|\.gitattributes$|\.gitignore$|\.github/workflows/)' <<<"$files"; then
+          if grep -Eq '^(src/|verification/|patches/|index\.html$|package\.json$|bun\.lock$|tsconfig\.json$|vite\.config\.ts$|\.gitattributes$|\.gitignore$|\.github/workflows/)' <<<"$files"; then
             frontend=true
           fi
 
@@ -82,6 +82,9 @@ jobs:
 
       - name: Test frontend
         run: bun run test:js
+
+      - name: Formal verification
+        run: bun run formal
 
       - name: Build frontend
         run: bun run build
