@@ -18,6 +18,7 @@
     "test:js": "vp test run",
     "test:rust": "cargo nextest run --manifest-path src-tauri/Cargo.toml --locked",
     "test:e2e": "bun run e2e/ardia/smoke.mjs",
+    "formal": "tla \"verification/tla/*.tla.ts\" -noTE",
     "fuzz:lyrics": "cargo test --manifest-path src-tauri/Cargo.toml --locked lyrics::live::live_fuzz -- --ignored --nocapture",
     "probe:lyrics": "cargo test --manifest-path src-tauri/Cargo.toml --locked lyrics::live::probe -- --ignored --nocapture",
     "tauri": "tauri",
@@ -32,6 +33,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
     "@voidzero-dev/vite-plus-core": "^8.3.8001",
+    "tla": "0.0.22",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
     "vite-plus": "1.8.0"
@@ -47,5 +49,8 @@
       "version": "1.4.4",
       "onFail": "download"
     }
+  },
+  "patchedDependencies": {
+    "tla@0.0.22": "patches/tla@0.0.22.patch"
   }
 }
