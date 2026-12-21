@@ -29,6 +29,9 @@ on each read, so it never stays glued to the first player that appeared at login
   session that appears paused never takes over.
 - Sessions that report no title or artist, or that are closed, are skipped when anything
   better exists.
+- Sessions that only report the app's own name as their title, with no artist or album
+  (games and other apps that emit sound), are ignored completely, so they cannot take
+  over from a music player.
 
 A video that plays with sound in a browser tab is a player like any other, so it takes
 over while it plays and the overlay returns to the music when it ends or is paused.
