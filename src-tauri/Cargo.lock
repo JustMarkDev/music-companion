@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "music-companion"
-version = "2.8.0"
+version = "2.8.1"
 dependencies = [
  "objc2",
  "objc2-app-kit",
