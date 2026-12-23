@@ -274,6 +274,31 @@ export function resolveWordPosition(positionMs: number, shownMs: number, isPlayi
     : positionMs;
 }
 
+export const SYNC_IDLE_MAX_MS = 250;
+const SYNC_WAKE_LEAD_MS = 40;
+
+export function syncIdleDelay(
+  lines: Pick<LyricLine, "timeMs" | "segments" | "background">[],
+  activeIndex: number,
+  positionMs: number,
+  playbackRate: number | null,
+): number {
+  let nextMs = Infinity;
+  for (const line of lines) {
+    if (line.timeMs > positionMs) nextMs = Math.min(nextMs, line.timeMs);
+  }
+  const active = lines[activeIndex];
+  if (active?.segments) {
+    for (const segment of [...active.segments, ...(active.background ?? [])]) {
+      if (segment.startMs > positionMs) nextMs = Math.min(nextMs, segment.startMs);
+      else if (segment.endMs > positionMs) return 0;
+    }
+  }
+  const rate = playbackRate && playbackRate > 0 ? playbackRate : 1;
+  const delayMs = (nextMs - positionMs) / rate - SYNC_WAKE_LEAD_MS;
+  return Math.min(SYNC_IDLE_MAX_MS, Math.max(0, delayMs));
+}
+
 /**
  * True when at least one line has a romanization that differs from the line.
  * lrc.red tags some Latin-script songs with a transliteration that only repeats

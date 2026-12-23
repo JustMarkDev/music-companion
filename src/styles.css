@@ -388,6 +388,7 @@ button {
   line-height: 1.28;
   text-align: center;
   overflow-wrap: anywhere;
+  will-change: opacity;
   transition:
     color 180ms ease,
     filter 180ms ease,

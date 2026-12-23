@@ -24,6 +24,7 @@ import {
   resolveWordPosition,
   selectLyricsDisplay,
   startsNewPlaybackVariant,
+  syncIdleDelay,
   variantToken,
   type LyricLine,
   type LyricSegment,
@@ -247,6 +248,7 @@ let lyricsNotice = "";
 let settingsOpen = false;
 let pollTimer = 0;
 let animationFrame = 0;
+let syncIdleTimer = 0;
 const playbackClock = new PlaybackClock(performance.now(), demoState.positionMs);
 const demoStartedAtMs = performance.now();
 let renderedLyricsKey = "";
@@ -1332,7 +1334,7 @@ async function pollMedia(reason = "manual") {
     renderChrome();
     renderLyrics();
     applyGradient();
-    if (currentMedia.isPlaying) {
+    if (currentMedia.isPlaying || syncIdleTimer) {
       ensureSyncLoop();
     }
   } catch (error) {
@@ -1757,6 +1759,7 @@ function renderLyrics() {
     .join("");
 
   updateSyncFrame();
+  if (currentMedia.isPlaying) ensureSyncLoop();
 }
 
 function renderWords(segments: LyricSegment[]) {
@@ -1772,14 +1775,22 @@ function renderWords(segments: LyricSegment[]) {
 
 function startSyncLoop() {
   window.cancelAnimationFrame(animationFrame);
+  window.clearTimeout(syncIdleTimer);
+  syncIdleTimer = 0;
   const tick = () => {
-    updateSyncFrame();
+    animationFrame = 0;
+    const positionMs = updateSyncFrame();
     // Keep the clock hot while audio is moving; stop burning frames when paused.
     if (!tauriAvailable || currentMedia.isPlaying) {
-      animationFrame = window.requestAnimationFrame(tick);
-      return;
+      const delayMs = syncIdleDelay(
+        lyricsLines,
+        activeLineIndex,
+        positionMs,
+        currentMedia.playbackRate,
+      );
+      if (delayMs > 0) syncIdleTimer = window.setTimeout(startSyncLoop, delayMs);
+      else animationFrame = window.requestAnimationFrame(tick);
     }
-    animationFrame = 0;
   };
   animationFrame = window.requestAnimationFrame(tick);
 }
@@ -1815,6 +1826,7 @@ function updateSyncFrame() {
   }
   wordPositionMs = resolveWordPosition(positionMs, wordPositionMs, currentMedia.isPlaying);
   updateWordProgress(wordPositionMs);
+  return positionMs;
 }
 
 /** Fills each word of the active line left to right as its timing plays out. */

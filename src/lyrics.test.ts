@@ -16,6 +16,8 @@ import {
   retimeRomanization,
   selectLyricsDisplay,
   startsNewPlaybackVariant,
+  SYNC_IDLE_MAX_MS,
+  syncIdleDelay,
   type LyricsResult,
   type LyricsResultLine,
   type LyricSegment,
@@ -684,6 +686,41 @@ describe("resolveWordPosition", () => {
     expect(resolveWordPosition(10_016, 10_000, true)).toBe(10_016);
     expect(resolveWordPosition(8_000, 10_000, true)).toBe(8_000);
     expect(resolveWordPosition(9_700, 10_000, false)).toBe(9_700);
+  });
+});
+
+describe("syncIdleDelay", () => {
+  const plain = [{ timeMs: 1_000 }, { timeMs: 5_000 }];
+  const timed = [
+    {
+      timeMs: 1_000,
+      segments: [segment(1_000, 1_400, "a "), segment(2_000, 2_400, "b")],
+      background: [segment(2_600, 2_800, "(c)")],
+    },
+    { timeMs: 5_000 },
+  ];
+
+  it("runs every frame while a lead or background word fills", () => {
+    expect(syncIdleDelay(timed, 0, 1_000, 1)).toBe(0);
+    expect(syncIdleDelay(timed, 0, 1_399, 1)).toBe(0);
+    expect(syncIdleDelay(timed, 0, 2_700, 1)).toBe(0);
+  });
+
+  it("sleeps between words and lines, waking ahead of the next one", () => {
+    expect(syncIdleDelay(timed, 0, 1_400, 1)).toBe(SYNC_IDLE_MAX_MS);
+    expect(syncIdleDelay(timed, 0, 1_900, 1)).toBe(60);
+    expect(syncIdleDelay(plain, 0, 4_900, 1)).toBe(60);
+    expect(syncIdleDelay(plain, 0, 4_970, 1)).toBe(0);
+  });
+
+  it("shortens the sleep for faster playback", () => {
+    expect(syncIdleDelay(plain, 0, 4_800, 2)).toBe(60);
+    expect(syncIdleDelay(plain, 0, 4_900, null)).toBe(60);
+  });
+
+  it("caps the sleep with no lines or none left", () => {
+    expect(syncIdleDelay([], -1, 0, 1)).toBe(SYNC_IDLE_MAX_MS);
+    expect(syncIdleDelay(plain, 1, 9_000, 1)).toBe(SYNC_IDLE_MAX_MS);
   });
 });
 

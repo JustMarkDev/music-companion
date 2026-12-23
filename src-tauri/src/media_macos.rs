@@ -357,7 +357,7 @@ pub fn current_media_state() -> Result<MediaState, String> {
 /// started it last, and YouTube Music or Spotify on the web must not lose to a
 /// desktop player that merely happens to be running.
 fn scripted_override(reported: &MediaState) -> Option<MediaState> {
-    if reported.has_session && !is_browser(&reported.source_app) {
+    if reported.is_playing || (reported.has_session && !is_browser(&reported.source_app)) {
         return None;
     }
     applescript_media_state()

@@ -29,6 +29,11 @@ export default defineConfig({
     strictPort: true,
     host: "127.0.0.1",
   },
+  test: {
+    dir: "src",
+    pool: "threads",
+    forceRerunTriggers: ["**/package.json", "**/vitest.config.*", "**/vite.config.*"],
+  },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: "es2020",
