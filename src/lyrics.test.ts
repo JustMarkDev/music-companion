@@ -161,6 +161,27 @@ describe("playback variants", () => {
     });
   });
 
+  it("strips video labels exposed after removing a channel suffix or quoted title", () => {
+    expect(
+      normalizeLyricsMetadata({
+        artist: "Artist",
+        title: "Artist - Song (Official Video) | Artist",
+      }),
+    ).toEqual({ artist: "Artist", title: "Song" });
+    expect(
+      normalizeLyricsMetadata({
+        artist: "Artist",
+        title: "Song (Official Video) | Artist",
+      }),
+    ).toEqual({ artist: "Artist", title: "Song" });
+    expect(
+      normalizeLyricsMetadata({
+        artist: "Artist",
+        title: "Artist「Song (Official Video)」",
+      }),
+    ).toEqual({ artist: "Artist", title: "Song" });
+  });
+
   it("keeps unrelated artist-title text that has no video descriptor", () => {
     expect(normalizeLyricsMetadata({ artist: "Uploader", title: "Artist - Song" })).toEqual({
       artist: "Uploader",

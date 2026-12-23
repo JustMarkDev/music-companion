@@ -129,25 +129,29 @@ export function normalizeLyricsMetadata(media: Pick<MediaMetadata, "artist" | "t
   const artist = normalizeLyricsArtist(media.artist);
   const title = media.title.trim();
   const normalizedTitle = normalizeLyricsTitle(title);
-  const hasVideoDescriptor = normalizedTitle !== asciiBrackets(title).trim();
+  const withoutChannel = withoutChannelSuffix(normalizedTitle, artist);
+  const cleanTitle = normalizeLyricsTitle(withoutChannel);
+  const hasVideoDescriptor =
+    normalizedTitle !== asciiBrackets(title).trim() || cleanTitle !== withoutChannel;
 
   // 'YOASOBI「夜に駆ける」': the title in Japanese quotation marks follows the artist.
-  const quoted = normalizedTitle.match(/^(.+?)\s*[「『](.+?)[」』]$/);
+  const quoted = cleanTitle.match(/^(.+?)\s*[「『](.+?)[」』]$/);
   if (quoted && isSameChannel(quoted[1], artist)) {
-    return { artist: quoted[1].trim(), title: quoted[2].trim() };
+    return { artist: quoted[1].trim(), title: normalizeLyricsTitle(quoted[2].trim()) };
   }
 
-  const combinedTitle = normalizedTitle.match(/^(.+?)\s+[-\u2013\u2014]\s+(.+)$/);
-  if (!combinedTitle)
-    return { artist, title: unquote(withoutChannelSuffix(normalizedTitle, artist)) };
+  const combinedTitle = cleanTitle.match(/^(.+?)\s+[-\u2013\u2014]\s+(.+)$/);
+  if (!combinedTitle) return { artist, title: normalizeLyricsTitle(unquote(cleanTitle)) };
 
   const titleArtist = combinedTitle[1].trim();
-  const songTitle = unquote(withoutChannelSuffix(combinedTitle[2].trim(), titleArtist));
+  const songTitle = normalizeLyricsTitle(
+    unquote(withoutChannelSuffix(combinedTitle[2].trim(), titleArtist)),
+  );
   // A video title names its artist first, but the channel is not always that
   // artist (a lyrics channel, a label), so without a video descriptor the title
   // is only split when it agrees with the channel.
   if (!hasVideoDescriptor && !isSameChannel(titleArtist, artist)) {
-    return { artist, title: normalizedTitle };
+    return { artist, title: cleanTitle };
   }
 
   return { artist: titleArtist, title: songTitle };

@@ -23,7 +23,7 @@ static SELECTED_SESSION: OnceLock<Mutex<Option<GlobalSystemMediaTransportControl
 
 struct SessionSubscription {
     session: GlobalSystemMediaTransportControlsSession,
-    // windows 0.62 represents event registration tokens as plain i64.
+    // Windows represents event registration tokens as plain i64.
     _media_properties_token: i64,
     _playback_info_token: i64,
     _timeline_properties_token: i64,
@@ -150,7 +150,12 @@ pub fn send_transport_control(
     allow_media_key_fallback: bool,
 ) -> windows::core::Result<bool> {
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
-    let session = selected_session().or_else(|| manager.GetCurrentSession().ok());
+    let session = selected_session().or_else(|| {
+        manager
+            .GetCurrentSession()
+            .ok()
+            .filter(|session| !session_is_game(session))
+    });
     let Some(session) = session else {
         println!("[media-control] {action} requested, but no Windows media session is available");
         return Ok(false);
@@ -215,11 +220,7 @@ fn send_media_key(
     if sent == inputs.len() as u32 {
         Ok(())
     } else {
-        Err(windows::core::Error::from_hresult(
-            windows::core::HRESULT::from_win32(unsafe {
-                windows::Win32::Foundation::GetLastError().0
-            }),
-        ))
+        Err(windows::core::Error::from_thread())
     }
 }
 
@@ -239,50 +240,63 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         let Some(status) = session_status(&session) else {
             continue;
         };
+        let Some(metadata) = session_metadata(&session) else {
+            continue;
+        };
+        let source_app = session
+            .SourceAppUserModelId()
+            .map(|id| id.to_string_lossy())
+            .unwrap_or_default();
+        if is_game_session(&source_app, &metadata) {
+            continue;
+        }
         if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
             playing_count += 1;
         }
-        available.push((session, status));
+        available.push(AvailableSession {
+            session,
+            status,
+            metadata,
+            source_app,
+        });
     }
 
     let retained = selected_session();
     let current = manager.GetCurrentSession().ok();
-    let started = observe_playback(&available);
-    let mut candidates = available
+    let observed = available
+        .iter()
+        .map(|entry| (entry.session.clone(), entry.status))
+        .collect::<Vec<_>>();
+    let started = observe_playback(&observed);
+    let candidates = available
         .iter()
         .zip(started)
-        .map(|((session, status), started)| Candidate {
-            playing: *status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+        .map(|(entry, started)| Candidate {
+            playing: entry.status
+                == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
             alive: !matches!(
-                *status,
+                entry.status,
                 GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed
                     | GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped
             ),
-            has_media: true,
-            browser: is_browser(session),
-            selected: retained.as_ref() == Some(session),
-            current: current.as_ref() == Some(session),
+            has_media: entry.metadata.has_media(),
+            browser: is_browser_app(&entry.source_app),
+            selected: retained.as_ref() == Some(&entry.session),
+            current: current.as_ref() == Some(&entry.session),
             started,
         })
         .collect::<Vec<_>>();
-    // With a single session there is nothing to choose between, so only ask for
-    // metadata when it can change the answer.
-    if available.len() > 1 {
-        for (candidate, (session, _)) in candidates.iter_mut().zip(&available) {
-            candidate.has_media = session_has_media(session);
-        }
-    }
 
-    let selected = pick_session(&candidates).map(|index| available[index].0.clone());
-    let Some(session) = selected else {
+    let picked = pick_session(&candidates).map(|index| &available[index]);
+    let Some(picked) = picked else {
         store_selected_session(None);
         return Ok(MediaState::no_session("No session"));
     };
+    let session = picked.session.clone();
     store_selected_session(Some(session.clone()));
 
     let playback = session.GetPlaybackInfo()?;
     let status = playback.PlaybackStatus()?;
-    let properties = session.TryGetMediaPropertiesAsync()?.join()?;
     let timeline = session.GetTimelineProperties()?;
     let timeline_position_ms = timespan_to_ms(timeline.Position()?);
     let end_ms = timespan_to_ms(timeline.EndTime()?);
@@ -292,7 +306,7 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         .and_then(|value| value.Value().ok());
     let position_ms = current_timeline_position(
         timeline_position_ms,
-        timeline.LastUpdatedTime()?.UniversalTime,
+        timeline.LastUpdatedTime()?.ticks(),
         windows_now_ms(),
         playback_rate.unwrap_or(1.0),
         status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
@@ -302,15 +316,35 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         has_session: true,
         is_playing: status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
         status: format!("{status:?}"),
-        title: properties.Title()?.to_string_lossy(),
-        artist: properties.Artist()?.to_string_lossy(),
-        album: properties.AlbumTitle()?.to_string_lossy(),
-        source_app: session.SourceAppUserModelId()?.to_string_lossy(),
+        title: picked.metadata.title.clone(),
+        artist: picked.metadata.artist.clone(),
+        album: picked.metadata.album.clone(),
+        source_app: picked.source_app.clone(),
         position_ms,
         duration_ms: (end_ms > 0).then_some(end_ms),
         playback_rate,
         playing_session_count: playing_count,
     })
+}
+
+struct AvailableSession {
+    session: GlobalSystemMediaTransportControlsSession,
+    status: GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    metadata: SessionMetadata,
+    source_app: String,
+}
+
+#[derive(Clone, Debug)]
+struct SessionMetadata {
+    title: String,
+    artist: String,
+    album: String,
+}
+
+impl SessionMetadata {
+    fn has_media(&self) -> bool {
+        !self.title.trim().is_empty() || !self.artist.trim().is_empty()
+    }
 }
 
 /// What the overlay knows about one media session when it picks which to follow.
@@ -491,22 +525,41 @@ fn session_status(
         .ok()
 }
 
-fn session_has_media(session: &GlobalSystemMediaTransportControlsSession) -> bool {
-    session
-        .TryGetMediaPropertiesAsync()
-        .and_then(|operation| operation.join())
-        .is_ok_and(|properties| {
-            let present = |text: windows::core::Result<windows::core::HSTRING>| {
-                text.is_ok_and(|text| !text.to_string_lossy().trim().is_empty())
-            };
-            present(properties.Title()) || present(properties.Artist())
-        })
+fn session_metadata(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> Option<SessionMetadata> {
+    let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let read = |text: windows::core::Result<windows::core::HSTRING>| {
+        text.map(|text| text.to_string_lossy()).unwrap_or_default()
+    };
+    Some(SessionMetadata {
+        title: read(properties.Title()),
+        artist: read(properties.Artist()),
+        album: read(properties.AlbumTitle()),
+    })
 }
 
-fn is_browser(session: &GlobalSystemMediaTransportControlsSession) -> bool {
-    session
+fn session_is_game(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+    let source_app = session
         .SourceAppUserModelId()
-        .is_ok_and(|id| is_browser_app(&id.to_string_lossy()))
+        .map(|id| id.to_string_lossy())
+        .unwrap_or_default();
+    session_metadata(session).is_some_and(|metadata| is_game_session(&source_app, &metadata))
+}
+
+fn is_game_session(app_id: &str, metadata: &SessionMetadata) -> bool {
+    let title = metadata.title.trim().to_lowercase();
+    if title.is_empty() || !metadata.artist.trim().is_empty() || !metadata.album.trim().is_empty() {
+        return false;
+    }
+    let app_id = app_id.trim().to_lowercase();
+    let file_name = app_id.rsplit(['\\', '/']).next().unwrap_or(&app_id);
+    let stem = file_name.strip_suffix(".exe").unwrap_or(file_name);
+    stem == title.as_str()
+        || app_id
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|part| *part != "exe" && *part != "app")
+            .any(|part| part == title.as_str())
 }
 
 /// Matches the app ID WMTC reports for the common browsers. Only a tie-breaker
@@ -533,10 +586,10 @@ fn is_browser_app(app_id: &str) -> bool {
 }
 
 fn timespan_to_ms(value: windows::Foundation::TimeSpan) -> u64 {
-    if value.Duration <= 0 {
+    if value.duration <= 0 {
         return 0;
     }
-    (value.Duration / 10_000) as u64
+    (value.duration / 10_000) as u64
 }
 
 fn windows_now_ms() -> u64 {
@@ -573,7 +626,8 @@ fn current_timeline_position(
 #[cfg(test)]
 mod tests {
     use super::{
-        Activity, Candidate, PlayHistory, current_timeline_position, is_browser_app, pick_session,
+        Activity, Candidate, PlayHistory, SessionMetadata, current_timeline_position,
+        is_browser_app, is_game_session, pick_session,
     };
 
     const IDLE: Candidate = Candidate {
@@ -780,6 +834,41 @@ mod tests {
         ] {
             assert!(!is_browser_app(music), "{music}");
         }
+    }
+
+    #[test]
+    fn recognises_game_sessions_that_only_name_themselves() {
+        let game = SessionMetadata {
+            title: "Geoplanetical".to_string(),
+            artist: String::new(),
+            album: String::new(),
+        };
+        for app_id in [
+            "Geoplanetical.exe",
+            "geoplanetical.exe",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Geoplanetical\Geoplanetical.exe",
+            "PolytaleGames.Geoplanetical_940230!App",
+        ] {
+            assert!(is_game_session(app_id, &game), "{app_id}");
+        }
+        let artist = SessionMetadata {
+            title: "Geoplanetical".to_string(),
+            artist: "Polytale Games".to_string(),
+            album: String::new(),
+        };
+        assert!(!is_game_session("Geoplanetical.exe", &artist));
+        let track = SessionMetadata {
+            title: "The Christmas Song".to_string(),
+            artist: String::new(),
+            album: String::new(),
+        };
+        assert!(!is_game_session("Geoplanetical.exe", &track));
+        let named_player = SessionMetadata {
+            title: "The Christmas Song".to_string(),
+            artist: "jschlatt".to_string(),
+            album: "MAYHEM".to_string(),
+        };
+        assert!(!is_game_session("com.limusic.desktop", &named_player));
     }
 
     #[test]

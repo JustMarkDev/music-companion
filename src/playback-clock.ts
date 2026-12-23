@@ -103,6 +103,7 @@ export class PlaybackClock {
         Math.abs(media.positionMs - livePositionMs) <= PAUSE_POSITION_TOLERANCE_MS);
     const selectedPositionMs =
       usedLivePosition && livePositionMs !== null ? livePositionMs : media.positionMs;
+    this.pendingDiscontinuity = null;
     this.pausedPositionAnchorMs = selectedPositionMs;
     this.positionAnchorMs = selectedPositionMs;
     return { selectedPositionMs, livePositionMs, usedLivePosition };

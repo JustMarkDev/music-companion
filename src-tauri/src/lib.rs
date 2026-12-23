@@ -708,15 +708,17 @@ fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
         });
 
-    // A template icon lets the macOS menu bar recolour the glyph for light, dark,
-    // and tinted appearances.
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.icon_as_template(true);
-    }
-
     if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+        // A template icon lets the macOS menu bar recolour the glyph for light,
+        // dark, and tinted appearances.
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.icon_templated(icon.clone());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.icon(icon.clone());
+        }
     }
 
     builder.build(app)?;
