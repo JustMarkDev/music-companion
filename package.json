@@ -15,6 +15,7 @@
     "format": "vp fmt && bun run format:rust",
     "format:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml",
     "test": "bun run test:js && bun run test:rust",
+    "test:tear": "tear test src/lyrics-cache.tear.ts --runs 200",
     "test:js": "vp test run",
     "test:rust": "cargo nextest run --manifest-path src-tauri/Cargo.toml --locked",
     "test:e2e": "bun run e2e/ardia/smoke.mjs",
@@ -31,6 +32,7 @@
     "@tauri-apps/plugin-global-shortcut": "^2.4.1"
   },
   "devDependencies": {
+    "@anomaly/tear": "^0.3.1",
     "@tauri-apps/cli": "^2.13.0",
     "@voidzero-dev/vite-plus-core": "^8.3.8001",
     "tla": "0.0.22",
