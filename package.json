@@ -35,15 +35,15 @@
     "@anomaly/tear": "^0.4.0",
     "@tauri-apps/cli": "^2.13.1",
     "@voidzero-dev/vite-plus-core": "^8.4.4000",
-    "tla": "3.0.0",
+    "tla": "0.0.22",
     "typescript": "^7.0.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000",
     "vite-plus": "1.11.0"
   },
   "overrides": {
     "nanoid": "^3.3.16",
     "postcss": "^8.5.23",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
   },
   "devEngines": {
     "packageManager": {
