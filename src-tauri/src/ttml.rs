@@ -1,21 +1,15 @@
-//! The lyrics model the overlay displays, and the parser that builds it from
-//! the TTML files lrc.red serves.
-
 use roxmltree::{Document, Node};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// One timed piece of a line: a word, or a syllable when the source splits words.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
     pub start_ms: u64,
     pub end_ms: u64,
-    /// Includes the space that follows it, so segments concatenate to the line.
     pub text: String,
 }
 
-/// A line written in one script: its lead vocal and any background vocals.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LineText {
@@ -29,7 +23,6 @@ pub struct LineText {
 pub struct Line {
     pub start_ms: u64,
     pub end_ms: u64,
-    /// 0 for the lead singer, 1 for any other singer of a duet.
     pub voice: u8,
     #[serde(flatten)]
     pub text: LineText,
@@ -45,15 +38,11 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
-    /// True when some line times two or more separate words. A song whose lines
-    /// are only timed as a whole is shown line by line.
     pub fn is_word_timed(&self) -> bool {
         self.lines.iter().any(|line| line.text.segments.len() >= 2)
     }
 }
 
-/// One timed span of a TTML line. Adjacent spans without whitespace between
-/// them are syllables of the same word.
 struct Span {
     begin_ms: u64,
     end_ms: Option<u64>,
@@ -62,9 +51,6 @@ struct Span {
     background: bool,
 }
 
-/// Parses an lrc.red TTML file. The transliteration and translation tracks of
-/// its metadata are attached to the lines they belong to. `None` when the file
-/// is not TTML or has no lyrics.
 pub fn parse(ttml: &str) -> Option<Lyrics> {
     let document = Document::parse(ttml).ok()?;
     let transliterations = tracks(&document, "transliteration");
@@ -81,7 +67,6 @@ pub fn parse(ttml: &str) -> Option<Lyrics> {
             if text.segments.is_empty() && text.background.is_empty() {
                 return None;
             }
-            // A line of background vocals only is still a lead line.
             if text.segments.is_empty() {
                 std::mem::swap(&mut text.segments, &mut text.background);
             }
@@ -122,8 +107,6 @@ pub fn parse(ttml: &str) -> Option<Lyrics> {
         })
         .collect::<Vec<_>>();
 
-    // Voices are given in time order, so that the singer heard first leads even
-    // when the file lists its lines in another order.
     lines.sort_by_key(|(line, _)| line.start_ms);
     let lines = lines
         .into_iter()
@@ -135,9 +118,6 @@ pub fn parse(ttml: &str) -> Option<Lyrics> {
     (!lines.is_empty()).then_some(Lyrics { lines })
 }
 
-/// The `<text for="…">` entries of a metadata track (`transliteration` or
-/// `translation`), by the key of the line each belongs to. Only the first track
-/// is read.
 fn tracks<'a, 'input>(
     document: &'a Document<'input>,
     name: &str,
@@ -152,23 +132,18 @@ fn tracks<'a, 'input>(
         .collect()
 }
 
-/// The value of the attribute called `name` whatever its namespace prefix
-/// (`lrc:key`, `ttm:agent`, …).
 fn attribute_named<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|attribute| attribute.name() == name)
         .map(|attribute| attribute.value())
 }
 
-/// Tells which singer of a duet a line belongs to.
 struct Singers<'a> {
     groups: Vec<&'a str>,
     lead: Option<&'a str>,
 }
 
 impl<'a> Singers<'a> {
-    /// The lead singer is the first person the file declares. Groups sing along
-    /// with everyone, so they are never a second voice.
     fn new(document: &'a Document) -> Self {
         let declared = document
             .descendants()
@@ -188,8 +163,6 @@ impl<'a> Singers<'a> {
         }
     }
 
-    /// The voice of a line sung by `agent`, which the line sets or inherits from
-    /// its section or the body. Lines must come in time order.
     fn voice(&mut self, agent: Option<&'a str>) -> u8 {
         let Some(agent) = agent else {
             return 0;
@@ -197,15 +170,11 @@ impl<'a> Singers<'a> {
         if self.groups.contains(&agent) {
             return 0;
         }
-        // Without declarations the first singer heard is the lead.
         let lead = *self.lead.get_or_insert(agent);
         u8::from(agent != lead)
     }
 }
 
-/// The timed words of `node` (a line, or one entry of a transliteration) and its
-/// background vocals. A node without timed spans is one segment spanning the
-/// line.
 fn line_text(node: Node, start_ms: u64, end_ms: Option<u64>) -> LineText {
     let mut spans = Vec::new();
     collect_spans(node, false, &mut spans);
@@ -266,8 +235,6 @@ fn segments(spans: Vec<Span>, line_end_ms: u64) -> Vec<Segment> {
         .collect()
 }
 
-/// Collects the timed spans below `node`, descending into spans that wrap
-/// others and marking those inside background vocals.
 fn collect_spans(node: Node, background: bool, spans: &mut Vec<Span>) {
     for child in node.children() {
         if child.is_element() {
@@ -312,8 +279,6 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Milliseconds from a TTML clock value such as `29.188`, `1:00.249` or
-/// `0:01:02.5`.
 fn parse_time(value: &str) -> Option<u64> {
     let seconds = value
         .trim()
@@ -325,7 +290,6 @@ fn parse_time(value: &str) -> Option<u64> {
     (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1_000.0).round() as u64)
 }
 
-/// Capitalizes the first letter of a romanized line, the way a sentence starts.
 fn capitalize_first_letter(mut text: LineText) -> LineText {
     if let Some(first) = text.segments.first_mut()
         && let Some((index, character)) = first
@@ -360,7 +324,6 @@ mod tests {
         segments.iter().map(|s| s.text.as_str()).collect()
     }
 
-    /// A TTML clock value in seconds for a time in milliseconds.
     fn clock_ms(milliseconds: u64) -> String {
         format!("{}.{:03}", milliseconds / 1_000, milliseconds % 1_000)
     }
@@ -420,14 +383,11 @@ mod tests {
         assert_eq!(texts(&romanized.segments), ["Yume ", "nara"]);
         assert_eq!(romanized.segments[1].start_ms, 2_000);
         assert_eq!(texts(&lyrics.lines[0].text.segments), ["夢", "なら"]);
-        // A line the track skips has no romanization.
         assert!(lyrics.lines[1].romanized.is_none());
     }
 
     #[test]
     fn syllables_of_one_romanized_word_concatenate_while_words_stay_apart() {
-        // lrc.red writes syllables of one word as adjacent spans and separates
-        // words with whitespace; the segments keep that break as trailing spaces.
         let ttml = format!(
             r#"{HEAD}<head><metadata><transliterations><transliteration xml:lang="ja-Latn"><text for="L1"><span begin="3.151" end="4.171" xmlns="http://www.w3.org/ns/ttml">dare</span><span begin="4.171" end="4.505" xmlns="http://www.w3.org/ns/ttml">ka</span> <span begin="4.505" end="5.023" xmlns="http://www.w3.org/ns/ttml">o</span></text></transliteration></transliterations></metadata></head><body><div><p begin="3.151" end="5.023" lrc:key="L1"><span begin="3.151" end="4.171">誰</span><span begin="4.171" end="4.505">か</span><span begin="4.505" end="5.023">を</span></p></div></body></tt>"#
         );

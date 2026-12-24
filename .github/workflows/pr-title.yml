@@ -1,6 +1,5 @@
 name: PR title
 
-# Squash merges use the PR title as the commit message, and semantic-release reads it.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -11,7 +10,6 @@ permissions:
 jobs:
   conventional-title:
     name: Conventional PR title
-    # Vercel's bot opens PRs titled "Install Vercel ..." that we can't rename in advance.
     if: github.actor != 'vercel[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5

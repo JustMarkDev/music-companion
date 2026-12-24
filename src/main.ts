@@ -46,10 +46,6 @@ import {
 } from "./settings";
 
 type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
-// Windows composes the overlay with Acrylic; macOS uses the closest Liquid
-// Glass variants, so each platform is labelled in its own terms. The Windows
-// Mica entry is legacy only: Windows offers no glass choice and stored Mica
-// settings migrate back to Acrylic, while macOS keeps Clear and Regular.
 const MATERIAL_COPY: Record<
   typeof PLATFORM,
   Record<BackdropMaterial, { label: string; description: string }>
@@ -104,7 +100,6 @@ type HotkeyStatus = {
 
 let hotkeyStatuses: HotkeyStatus[] = [];
 
-/** English; shown through `t`. */
 const HOTKEY_ACTION_LABELS: Record<HotkeyAction, string> = {
   pinned: "Pin overlay",
   next: "Next song",
@@ -124,10 +119,8 @@ const ACCENT_PRESETS = [
   "#F6F0E8",
   "#5C5566",
 ];
-// The wheel's rim is a quarter white, so dragging tops out at 75% saturation.
 const WHEEL_MAX_SATURATION = 0.75;
 
-/** Small pictures at each end of a slider that show what moving it does. */
 const SLIDER_ENDS = {
   opacity: [
     `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 2"/></svg>`,
@@ -155,7 +148,6 @@ const SETTINGS_STORAGE_KEY = "music-companion-settings";
 const MAIN_WINDOW_GEOMETRY_STORAGE_KEY = "music-companion-main-window-geometry-v2";
 const POLLING_INTERVAL_MS = 2_000;
 const RESUME_CONFIRMATION_DELAY_MS = 250;
-// Just over the second the clock waits for before it believes a jump in position.
 const DISCONTINUITY_CONFIRMATION_DELAY_MS = 1_100;
 const demoState: MediaState = {
   hasSession: true,
@@ -171,7 +163,6 @@ const demoState: MediaState = {
   playingSessionCount: 1,
 };
 
-/** A preview line whose words share the line's time evenly. */
 function demoLine(
   startMs: number,
   endMs: number,
@@ -224,13 +215,9 @@ const lyricsLoaderDeps = {
   cache: lyricCache,
   invoke: (command: string, args: Record<string, unknown>) => invoke(command, args),
 };
-// Songs already tried for word timing this session, so a failure is not retried on every play.
 const wordSyncTried = new Set<string>();
-// Word syncs run one at a time, so skipping through songs never floods lrc.red.
 let wordSyncQueue: Promise<void> = Promise.resolve();
 let wordSyncingTrackKey = "";
-// Rust survives frontend reloads during development, so keep request IDs newer
-// than any IDs issued by the previous WebView document.
 let lyricsRequestId = Date.now();
 
 let settings = loadSettings();
@@ -254,26 +241,18 @@ const demoStartedAtMs = performance.now();
 let renderedLyricsKey = "";
 let lyricsRenderGeneration = 0;
 let lastScrolledLineIndex = -1;
-// Word elements of the active line and the progress last written to each.
 let activeWordElements: HTMLElement[] = [];
 let activeWordProgress: number[] = [];
-// The position the word fills were last drawn at, so a clock that steps back does not un-fill them.
 let wordPositionMs = 0;
 let pollInFlight = false;
 let pollQueued = false;
-// Each media hotkey press queues one pill, shown when the song or play state it changes arrives.
 let pendingHotkeyToasts: { action: string; until: number }[] = [];
 const HOTKEY_TOAST_WINDOW_MS = 5_000;
 let mediaEventSequence = 0;
 let resumeConfirmationTimer = 0;
 let discontinuityConfirmationTimer = 0;
-// A transient lrc.red failure retries with backoff and then stops, so a single
-// stalled lookup never sticks until the next track but also never polls the
-// provider forever. The "Try again" button resets the budget.
 let lyricsErrorRetryTimer = 0;
 const lyricsRetryBudget = new LyricsRetryBudget(15_000, 2);
-// What the native window was last given, so a drag of an unrelated slider skips the calls.
-// Declared up here because the settings are applied while the module loads.
 let appliedInteractivityKey = "";
 let renderedChromeKey = "";
 let renderedGradientKey = "";
@@ -479,16 +458,13 @@ if (isSettingsWindow) {
   wireWindowEvents();
   applySettings();
   renderAll();
-  // ponytail: the window is created visible, so it flashes briefly before hiding.
   if (settings.startMinimized) void safeWindowAction(() => appWindow?.hide());
   void syncStartAtLogin();
-  // The first lookup waits for a cache that an update has emptied.
   void clearLyricsCacheOnUpdate().finally(schedulePolling);
   startSyncLoop();
   void applySavedHotkeys();
 }
 
-/** Looks lyrics up again after an update: its lookup may find or fix what the old one did not. */
 async function clearLyricsCacheOnUpdate() {
   if (!tauriAvailable) return;
 
@@ -751,7 +727,6 @@ function wireUi() {
     renderLyrics();
   });
 
-  // Shown as a percentage of the default spacing, which is stored as 0.5em.
   bindRange("line-spacing", (value) => {
     settings.lineSpacing = value / 200;
     saveSettings();
@@ -799,7 +774,6 @@ function wireUi() {
       "[data-backdrop-material]",
     )?.dataset.backdropMaterial;
     if (!material) return;
-    // Windows offers only Acrylic; ignore any legacy Mica control.
     if (PLATFORM === "windows") return;
     settings.backdropMaterial = material === "acrylic" ? "acrylic" : "mica";
     saveSettings();
@@ -881,13 +855,11 @@ function wireUi() {
     if ((language !== "en" && language !== "it") || language === settings.language) return;
     settings.language = language;
     saveSettings();
-    // The interface is drawn once, in the language it starts in; the other window is told to start again too.
     if (tauriAvailable) await emit("settings-updated", settings);
     window.location.reload();
   });
   document.querySelector("#send-feedback")?.addEventListener("click", () => {
     if (tauriAvailable && isSettingsWindow) {
-      // The overlay window knows the song, so it makes the report.
       void emit("feedback-requested");
     } else {
       void sendFeedback();
@@ -896,7 +868,6 @@ function wireUi() {
   wireHotkeyInputs();
 }
 
-/** Opens a new GitHub issue that already says which song it is about and what the app found. */
 async function sendFeedback() {
   try {
     const mode = lyricsMode;
@@ -938,7 +909,6 @@ async function sendFeedback() {
 function announceFeedback(opened: boolean) {
   if (opened) showToast(t("Feedback ready on GitHub"), t("Check it and press Submit."));
   else showToast(t("Could not open GitHub"), undefined, "error");
-  // The settings window asked for it, and the person is looking at that window.
   if (tauriAvailable && !isSettingsWindow) void emit("feedback-result", { opened });
 }
 
@@ -1114,7 +1084,6 @@ function wireWindowEvents() {
       void loadHotkeyStatuses();
     });
     void listen("media-state-changed", async () => {
-      // The hidden settings window hears every event too, and each would read the session.
       if (await appWindow?.isVisible().catch(() => false)) void syncSettingsAccent();
     });
     void listen("hotkey-statuses-changed", () => void loadHotkeyStatuses());
@@ -1153,8 +1122,6 @@ function wireWindowEvents() {
     void listen("feedback-requested", () => void sendFeedback());
   }
   void listen<SettingsState>("settings-updated", () => {
-    // A slider drag sends one event per step; only what changes the lyrics themselves
-    // rebuilds them, and a rebuild restarts the highlight.
     const previous = settings;
     settings = loadSettings();
     if (previous.language !== settings.language) {
@@ -1287,9 +1254,6 @@ async function pollMedia(reason = "manual") {
     const nextMedia = await invoke<MediaState>("get_media_state");
     const sampledAtMs = performance.now();
     const requestDurationMs = sampledAtMs - startedAt;
-    // A playback event received while this request was in flight can mean the
-    // response describes the instant before a pause. Wait for the queued poll
-    // instead of briefly rewinding the lyric clock with that stale sample.
     if (nextMedia.isPlaying && mediaSequenceAtRequestStart !== mediaEventSequence) {
       logSync("ignored stale playing sample", {
         reason,
@@ -1413,21 +1377,15 @@ async function loadLyrics(media: MediaState, expectedVariant: PlaybackVariant) {
     lyricsRetryBudget.reset();
   }
   applyLyrics(loaded.result, localNotice);
-  // A paused song has no sync loop to draw them, so they would wait for the next poll.
   renderLyrics();
   scheduleWordSync(media, expectedVariant, loaded.result);
 }
 
-/**
- * Looks the current song up again after a transient failure, forgetting the
- * cached miss first so the retry reaches lrc.red instead of reusing it.
- */
 async function retryLyricsForCurrentSong(resetBudget = true) {
   if (!currentPlaybackVariant || isSettingsWindow) return;
   const variant = currentPlaybackVariant;
   const trackKey = variantToken(variant);
   window.clearTimeout(lyricsErrorRetryTimer);
-  // User-initiated retries get a fresh automatic budget; timer retries consume it.
   if (resetBudget) lyricsRetryBudget.reset();
   wordSyncTried.delete(trackKey);
   await lyricCache.forget(variant);
@@ -1448,16 +1406,11 @@ function scheduleLyricsErrorRetry(trackKey: string) {
   }, delayMs);
 }
 
-/** Starts word timing for the song on screen, once its lyrics are in. */
 function syncCurrentSongWords() {
   if (!currentPlaybackVariant || lyricsMode === "searching") return;
   scheduleWordSync(currentMedia, currentPlaybackVariant, currentLyricsResult);
 }
 
-/**
- * Asks lrc.red to time every word of a song whose lyrics are not word-timed,
- * when the setting is on and the song has not been tried before.
- */
 function scheduleWordSync(
   media: MediaState,
   variant: PlaybackVariant,
@@ -1465,7 +1418,6 @@ function scheduleWordSync(
 ) {
   if (!tauriAvailable || isSettingsWindow || !settings.wordSync) return;
   if (result?.wordTimed) return;
-  // A title marked as a remix, live cut or cover has no lyrics to time.
   if (!result && getLocalLyricsNotice(media.title)) return;
   const trackKey = variantToken(variant);
   if (wordSyncTried.has(trackKey)) return;
@@ -1474,7 +1426,6 @@ function scheduleWordSync(
 }
 
 async function syncWords(media: MediaState, variant: PlaybackVariant, trackKey: string) {
-  // Waiting in the queue may have outlasted the song or the setting.
   if (currentTrackKey !== trackKey || !settings.wordSync) {
     wordSyncTried.delete(trackKey);
     return;
@@ -1523,9 +1474,6 @@ function applyLyrics(result: LyricsResult | null, fallbackNotice: string | null 
     fallbackNotice,
   );
   lyricsLines = display.lines;
-  // A replacement (cache hit, fetch, word sync) re-times the lines, so the old
-  // highlight is stale: clear it so the next tick follows the position
-  // directly instead of holding a line that has moved.
   activeLineIndex = -1;
   wordPositionMs = 0;
   lyricsMode = display.mode;
@@ -1592,9 +1540,6 @@ function syncMediaClock(
         livePositionMs: formatSyncTimestamp(Math.round(update.selectedPositionMs)),
         differenceMs: Math.round(media.positionMs - update.selectedPositionMs),
       });
-      // A restart or a seek that the player did not announce is believed once a second
-      // sample agrees, so ask for it now rather than at the next poll. It must stay a
-      // fallback poll: an authoritative one would also believe a stale position.
       window.clearTimeout(discontinuityConfirmationTimer);
       discontinuityConfirmationTimer = window.setTimeout(() => {
         void pollMedia("fallback-poll");
@@ -1766,7 +1711,6 @@ function renderWords(segments: LyricSegment[]) {
   return segments
     .map((segment) => {
       if (!segment.reading) return `<span class="lyric-word">${escapeHtml(segment.text)}</span>`;
-      // The spacing stays outside the ruby so it does not widen the word.
       const word = segment.text.trimEnd();
       return `<span class="lyric-word"><ruby>${escapeHtml(word)}<rt>${escapeHtml(segment.reading)}</rt></ruby>${escapeHtml(segment.text.slice(word.length))}</span>`;
     })
@@ -1780,7 +1724,6 @@ function startSyncLoop() {
   const tick = () => {
     animationFrame = 0;
     const positionMs = updateSyncFrame();
-    // Keep the clock hot while audio is moving; stop burning frames when paused.
     if (!tauriAvailable || currentMedia.isPlaying) {
       const delayMs = syncIdleDelay(
         lyricsLines,
@@ -1829,7 +1772,6 @@ function updateSyncFrame() {
   return positionMs;
 }
 
-/** Fills each word of the active line left to right as its timing plays out. */
 function updateWordProgress(positionMs: number) {
   const line = lyricsLines[activeLineIndex];
   if (!line?.segments) return;
@@ -1839,7 +1781,6 @@ function updateWordProgress(positionMs: number) {
     const span = segment.endMs - segment.startMs;
     const raw =
       span > 0 ? (positionMs - segment.startMs) / span : positionMs >= segment.startMs ? 1 : 0;
-    // Steps of 0.5% are invisible and spare a style write on most frames.
     const progress = Math.round(Math.min(1, Math.max(0, raw)) * 200) / 200;
     if (progress === activeWordProgress[index]) return;
     activeWordProgress[index] = progress;
@@ -1915,8 +1856,6 @@ function getLyricsRenderKey() {
     return `missing:${currentTrackKey}:${romanizedMode}:${lyricsRenderGeneration}`;
   }
 
-  // Content changes always bump lyricsRenderGeneration via invalidateLyricsRender,
-  // so polling can skip a full DOM rebuild without hashing every lyric line.
   return `${lyricsMode}:${romanizedMode}:${currentTrackKey}:${lyricsRenderGeneration}`;
 }
 
@@ -1925,7 +1864,6 @@ function invalidateLyricsRender() {
   lyricsRenderGeneration += 1;
 }
 
-/** Romanized and Both are offered only for songs that have a romanization. */
 function romanizationAvailable() {
   return !currentLyricsResult || hasRomanization(currentLyricsResult);
 }
@@ -1934,7 +1872,6 @@ function effectiveLyricsScript() {
   return romanizationAvailable() ? settings.lyricsScript : "original";
 }
 
-/** Both fills the second line, so the translation has no room beside it. */
 function translationVisible() {
   return settings.showTranslation && effectiveLyricsScript() !== "both";
 }
@@ -1951,8 +1888,6 @@ function renderLyricsScript() {
       button.title = available ? "" : t("This song has no romanization");
     }
   });
-  // The settings window does not know the song, so the switch stays usable: the
-  // overlay decides per song whether the romanization takes the translation's line.
   document.querySelector<HTMLInputElement>("#show-translation")!.checked = settings.showTranslation;
   document.querySelector<HTMLElement>("#translation-hint")!.textContent =
     settings.lyricsScript === "both"
@@ -2030,12 +1965,6 @@ function applySettings() {
   void applyOverlayInteractivity();
 }
 
-/**
- * Accent-tinted lyrics belong to the see-through glass only: macOS Clear
- * (acrylic) is the open glass while Regular (mica) is the frosted one.
- * Windows is fixed to Acrylic, which keeps the standard white text, so
- * accent text is effectively macOS Clear only.
- */
 function usesAccentText() {
   if (PLATFORM === "windows") return false;
   return settings.backdropMaterial === "acrylic";
@@ -2045,7 +1974,6 @@ async function syncSettingsAccent() {
   if (!tauriAvailable || !isSettingsWindow || settings.accentMode !== "dynamic") return;
   try {
     const media = await invoke<MediaState>("get_media_state");
-    // While the reader is busy the backend answers with a placeholder, which has no song to tint for.
     if (media.status === "Media session is starting") return;
     currentMedia = media;
     renderedGradientKey = "";
@@ -2066,12 +1994,9 @@ async function applyOverlayInteractivity() {
       intensity: settings.blurIntensity,
     });
   } catch {
-    // Not applied, so the next call tries again.
     appliedInteractivityKey = "";
   }
   if (isSettingsWindow) return;
-  // Not the window API: on macOS it drops the overlay to the standard floating level,
-  // below full-screen windows. The backend command raises the level again.
   await safeInvoke("set_always_on_top", { enabled: true });
 
   await safeWindowAction(() => appWindow.setIgnoreCursorEvents(settings.clickThrough));
@@ -2123,8 +2048,6 @@ function loadSettings(): SettingsState {
 }
 
 function saveSettings() {
-  // Pinning is toggled on the overlay, so the settings window's copy can be stale.
-  // Keeping the overlay's last saved value stops a settings change from unpinning it.
   if (isSettingsWindow) settings.clickThrough = loadSettings().clickThrough;
   localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   if (tauriAvailable && isSettingsWindow) {
@@ -2175,7 +2098,6 @@ function renderAccentPicker() {
   document.querySelectorAll<HTMLButtonElement>("[data-accent-preset]").forEach((candy) => {
     candy.classList.toggle("active", candy.dataset.accentPreset === settings.accentColor);
   });
-  // Colours more saturated than the wheel offers still sit on its rim.
   const { hue, saturation } = hexToHsv(settings.accentColor);
   const reach = Math.min(1, saturation / WHEEL_MAX_SATURATION) * 50;
   const angle = (hue * Math.PI) / 180;
@@ -2215,7 +2137,6 @@ function hexToHsv(hex: string) {
   return { hue: (hue * 60 + 360) % 360, saturation: max ? delta / max : 0 };
 }
 
-/** Dark text on light accents, light text on dark ones, so filled keys stay readable. */
 function readableTextOn(hex: string) {
   const [r, g, b] = hexChannels(hex);
   return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#24120c" : "#fff8f0";
@@ -2268,7 +2189,6 @@ function hotkeyCard(action: HotkeyAction, label: string, description = "") {
     </div>`;
 }
 
-/** Renders a shortcut as one keycap per key, with arrows drawn as arrows. */
 function keycaps(accelerator: string) {
   return formatAccelerator(accelerator)
     .split(" + ")

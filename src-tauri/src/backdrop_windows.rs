@@ -35,17 +35,12 @@ type DwmSetWindowAttribute = unsafe extern "system" fn(HWND, u32, *const c_void,
 
 pub fn apply(window: &WebviewWindow, intensity: u8, material: &str) -> Result<(), String> {
     let hwnd = window.hwnd().map_err(|error| error.to_string())?;
-    // Windows offers only Acrylic. A stored Mica choice from an older
-    // version is treated as Acrylic so legacy settings keep working.
-    // Mica (`DWMSBT_MAINWINDOW`) is intentionally no longer applied.
     let _ = material;
     let _ = set_dwm_backdrop(HWND(hwnd.0), DWMSBT_NONE);
     set_acrylic(HWND(hwnd.0), intensity)
 }
 
 fn set_acrylic(hwnd: HWND, intensity: u8) -> Result<(), String> {
-    // The documented Windows 11 Acrylic backdrop is disabled for inactive windows.
-    // This composition attribute keeps the blur active, which is required for an overlay.
     unsafe {
         let user32 = LoadLibraryA(PCSTR(c"user32.dll".as_ptr().cast()))
             .map_err(|error| error.to_string())?;
@@ -64,8 +59,6 @@ fn set_acrylic(hwnd: HWND, intensity: u8) -> Result<(), String> {
                 ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND
             },
             flags: 0,
-            // Acrylic requires non-zero alpha. Increasing it strengthens the perceived
-            // backdrop while the webview background independently controls opacity.
             gradient_color: u32::from(intensity.max(1)) << 24,
             animation_id: 0,
         };

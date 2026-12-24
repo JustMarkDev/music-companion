@@ -7,13 +7,7 @@ export const LANGUAGES: { value: Language; label: string }[] = [
   { value: "it", label: "Italiano" },
 ];
 
-/**
- * The interface in Italian, keyed by the English text it replaces, so the code
- * reads in English and a missing entry shows the English text instead of a key.
- * The lyrics are never translated.
- */
 export const ITALIAN: Record<string, string> = {
-  // Overlay
   "Waiting for media": "In attesa di un brano",
   Settings: "Impostazioni",
   Minimize: "Riduci a icona",
@@ -40,13 +34,11 @@ export const ITALIAN: Record<string, string> = {
   "Live - No Lyrics": "Dal vivo - Nessun testo",
   "Cover - No Lyrics": "Cover - Nessun testo",
 
-  // Tabs
   Look: "Aspetto",
   Lyrics: "Testi",
   Shortcuts: "Scorciatoie",
   General: "Generale",
 
-  // Look
   Background: "Sfondo",
   Blur: "Sfocatura",
   "Text size": "Dimensione del testo",
@@ -72,7 +64,6 @@ export const ITALIAN: Record<string, string> = {
   "Standard glass with a heavier frosted finish.":
     "Vetro standard con una finitura più smerigliata.",
 
-  // Lyrics
   "How lyrics are written": "Come sono scritti i testi",
   "Lyrics script": "Scrittura dei testi",
   Original: "Originale",
@@ -91,7 +82,6 @@ export const ITALIAN: Record<string, string> = {
     "Illumina ogni parola mentre viene cantata. La prima volta richiede circa 10 secondi a brano.",
   "This song has no romanization": "Questo brano non ha la romanizzazione",
 
-  // Shortcuts
   "Pin overlay": "Blocca l'overlay",
   "Clicks go through it": "I clic lo attraversano",
   "Play / pause": "Riproduci / pausa",
@@ -109,7 +99,6 @@ export const ITALIAN: Record<string, string> = {
     "Impossibile registrare questa scorciatoia: {reason}",
   "already in use": "già in uso",
 
-  // General
   "Open at login": "Apri all'avvio",
   "Start with {os}, so lyrics are there when music is":
     "Parte con {os}, così i testi ci sono quando c'è la musica",
@@ -128,7 +117,6 @@ export const ITALIAN: Record<string, string> = {
     "Apre su GitHub una segnalazione già compilata con il brano e ciò che l'app ha trovato",
   "Send feedback": "Invia feedback",
 
-  // Toasts
   "Could not change start at login": "Impossibile cambiare l'apertura all'avvio",
   "Lyrics cache cleared": "Testi salvati eliminati",
   "Saved lyrics were removed from this device.":
@@ -161,10 +149,6 @@ export function currentLanguage() {
   return current;
 }
 
-/**
- * The text in the interface's language. `{name}` in the text is replaced by the
- * value of that name.
- */
 export function t(text: string, values: Record<string, string | number> = {}) {
   const translated = (current === "it" ? ITALIAN[text] : undefined) ?? text;
   return translated.replace(/\{(\w+)\}/g, (placeholder, name: string) =>

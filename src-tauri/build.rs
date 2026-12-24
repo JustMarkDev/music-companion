@@ -7,12 +7,6 @@ fn main() {
     tauri_build::build()
 }
 
-/// Builds the vendored MediaRemote adapter and stages it under `resources/macos/`
-/// so `tauri.macos.conf.json` can bundle it into the app.
-///
-/// macOS 15.4 and later refuse MediaRemote access to unentitled processes, so the
-/// now-playing reader runs through the entitled system Perl interpreter and this
-/// adapter framework instead of linking MediaRemote directly.
 fn stage_mediaremote_adapter() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir is set"));
     let vendor = manifest_dir.join("vendor/mediaremote-adapter");
@@ -37,8 +31,6 @@ fn stage_mediaremote_adapter() {
         .join("mediaremote-adapter-build");
     let staged = manifest_dir.join("resources/macos");
 
-    // The adapter's CMakeLists.txt already requests an x86_64 + arm64 framework,
-    // which keeps the staged copy valid for universal builds.
     run(
         Command::new("cmake")
             .arg("-S")
@@ -58,15 +50,11 @@ fn stage_mediaremote_adapter() {
     );
 
     std::fs::create_dir_all(&staged).expect("create the macOS resource directory");
-    // `ditto` preserves the framework's symlinks, bundle layout, and ad-hoc
-    // signature, all of which a plain recursive file copy would flatten.
     copy(
         &build_dir.join("MediaRemoteAdapter.framework"),
         &staged.join("MediaRemoteAdapter.framework"),
     );
     copy(&script, &staged.join("mediaremote-adapter.pl"));
-    // The adapter's `test` command needs this helper to report whether Perl still
-    // reaches MediaRemote, which is how the runtime picks its backend.
     copy(
         &build_dir.join("MediaRemoteAdapterTestClient"),
         &staged.join("MediaRemoteAdapterTestClient"),

@@ -1,15 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Ardia CLI end-to-end smoke test for the browser preview.
- *
- * Ardia drives a real Chromium tab, so this runs on macOS and Linux where the
- * `ardia` CLI is installed. It starts the Vite dev server on a scratch port,
- * opens the preview in a background tab, checks the overlay and settings, and
- * fails on uncaught page errors or console errors.
- *
- * Usage: bun run test:e2e
- *        E2E_BASE_URL=http://127.0.0.1:1421 bun run test:e2e
- */
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -193,9 +182,7 @@ async function stopDevServer(server) {
     } catch {
       try {
         server.child.kill(signal);
-      } catch {
-        // It already exited.
-      }
+      } catch {}
     }
   };
   send("SIGTERM");
@@ -232,7 +219,6 @@ async function smoke() {
 
   devServer = await startDevServer();
 
-  // Start from the app's default settings even when this origin was used before.
   await ardia(["open", appUrl, "--capture-console"]);
   await ardia(["storage", "local", "clear"]);
   await ardia(["reload"]);
@@ -310,8 +296,6 @@ try {
 } finally {
   try {
     await ardia(["close"]);
-  } catch {
-    // The session may never have opened.
-  }
+  } catch {}
   await stopDevServer(devServer);
 }

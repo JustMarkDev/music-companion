@@ -9,7 +9,6 @@ on:
 permissions:
   contents: read
 
-# Pushes to main are never cancelled: the release job runs at the end.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,7 +27,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # Blobless: keeps full history for `git diff` without downloading every file version.
           filter: blob:none
 
       - name: Detect affected areas
@@ -38,7 +36,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          # No usable base (first push, force push): treat every file as changed.
           if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             files="$(git diff --name-only "$BASE_SHA" HEAD)"
           else
@@ -145,12 +142,10 @@ jobs:
           targets: ${{ matrix.targets }}
           components: rustfmt, clippy
 
-      # Caches registry + target/. Main pushes seed it, so PRs start warm.
       - name: Cache Rust build
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          # Only main writes the cache; PRs restore it. Saving on every PR run cost 25-40 s per job.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
@@ -163,7 +158,6 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # build.rs compiles the vendored MediaRemote adapter with CMake.
       - name: Verify CMake is available
         if: runner.os == 'macOS'
         run: cmake --version || brew install cmake
@@ -174,7 +168,6 @@ jobs:
       - name: Test Rust
         run: bun run test:rust
 
-  # cargo audit only reads Cargo.lock, so one Linux run covers both desktop targets.
   rust-audit:
     name: Rust dependency audit
     needs: detect-changed-areas
@@ -232,7 +225,6 @@ jobs:
   release:
     name: Release
     needs: gate
-    # always(): a skipped ancestor (frontend/native) would otherwise skip this job.
     if: always() && github.event_name == 'push' && needs.gate.result == 'success'
     permissions:
       contents: write

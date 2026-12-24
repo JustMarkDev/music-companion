@@ -29,7 +29,6 @@ const segment = (startMs: number, endMs: number, text: string): LyricSegment => 
   text,
 });
 
-/** A line of timed words, each lasting 500 ms from `startMs`. */
 const line = (
   startMs: number,
   words: string[],
@@ -381,7 +380,6 @@ describe("lyrics display selection", () => {
 
     expect(displayed.text).toBe("Anata wa wakatte");
     expect(displayed.segments?.map((piece) => piece.text)).toEqual(["Anata ", "wa ", "wakatte"]);
-    // The words fill the line from its start to its end.
     expect(displayed.segments?.[0].startMs).toBe(1_000);
     expect(displayed.segments?.[2].endMs).toBe(2_000);
   });
@@ -549,7 +547,6 @@ describe("romanization and translation", () => {
     it("gives the synced lines the tracks the song had", () => {
       const carried = carryOverTracks(synced([1_200, 4_100]), previous());
 
-      // The synced line lasts twice as long as the line it follows, and the track with it.
       expect(carried.lines[0].romanized).toEqual({ segments: [segment(1_200, 2_200, "A")] });
       expect(carried.lines[0].translation).toBeUndefined();
       expect(carried.lines[1].translation).toBe("Bee");
@@ -625,7 +622,6 @@ describe("resolveActiveLineIndex", () => {
   const lines = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 10_000 }, { timeMs: 15_000 }];
 
   it("holds the current line across small backward jitter while playing", () => {
-    // Just crossed onto line 2, then one frame reports 100 ms before it.
     expect(resolveActiveLineIndex(lines, 10_010, 2, true)).toBe(2);
     expect(resolveActiveLineIndex(lines, 9_900, 2, true)).toBe(2);
   });
@@ -653,25 +649,20 @@ describe("resolveActiveLineIndex", () => {
 
   it("moves back when the position sits inside the previous line of dense lyrics", () => {
     const dense = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 5_400 }];
-    // 300 ms into the previous line: a real step back, not jitter.
     expect(resolveActiveLineIndex(dense, 5_100, 2, true)).toBe(1);
   });
 
   it("still holds across jitter on dense lyrics", () => {
     const dense = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 5_400 }];
-    // 50 ms before the current line: one frame of backward jitter.
     expect(resolveActiveLineIndex(dense, 5_350, 2, true)).toBe(2);
   });
 
   it("moves back past several lines even inside the jitter window", () => {
     const dense = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 5_100 }, { timeMs: 5_200 }];
-    // Only a single-line flicker is held; landing two lines back is a real step.
     expect(resolveActiveLineIndex(dense, 5_050, 3, true)).toBe(1);
   });
 
   it("follows the position directly after a lyrics reload clears the highlight", () => {
-    // applyLyrics resets the highlight, so a word-sync shift (line 2 moved
-    // 9000 -> 10000) follows the position instead of holding the stale line.
     const reloaded = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 10_000 }];
     expect(resolveActiveLineIndex(reloaded, 9_600, -1, true)).toBe(1);
   });
@@ -779,14 +770,11 @@ describe("isRedundantTranslation", () => {
   });
 
   it("spots lrc.red's English echo of a Latin line", () => {
-    // GO GHOST (King Gnu) L1/L6/L48: the "translation" of "just u…" is "Just you…".
     expect(isRedundantTranslation("just u…", "Just you…", "just u…")).toBe(true);
-    // In Romanized mode the displayed line is the romanization, same echo.
     expect(isRedundantTranslation("Just u...", "Just you…", "just u…")).toBe(true);
   });
 
   it("keeps genuine translations of Japanese lines", () => {
-    // GO GHOST L3, in both modes.
     expect(
       isRedundantTranslation(
         "壊れかけの日々さえも",
@@ -804,7 +792,6 @@ describe("isRedundantTranslation", () => {
   });
 
   it("keeps a real translation between two Latin-script languages", () => {
-    // La Vie En Rose: French into English is worth showing.
     expect(
       isRedundantTranslation(
         "Des yeux qui font baisser les miens",
@@ -819,33 +806,23 @@ describe("isRedundantTranslation", () => {
   });
 
   it("measures similarity on the edit distance, not shared letters", () => {
-    // Four substitutions in ten letters is a similarity of exactly 0.6.
     expect(isRedundantTranslation("abcdefghij", "abcdZZZZij", "abcdefghij")).toBe(true);
-    // Five substitutions fall below it.
     expect(isRedundantTranslation("abcdefghij", "abcZZZZZij", "abcdefghij")).toBe(false);
-    // Six substitutions in fifteen letters is again exactly 0.6.
     expect(isRedundantTranslation("abcdefghijklmno", "abcdeZZZZZZlmno", "abcdefghijklmno")).toBe(
       true,
     );
-    // Seven fall below it.
     expect(isRedundantTranslation("abcdefghijklmno", "abcdeZZZZZZZmno", "abcdefghijklmno")).toBe(
       false,
     );
-    // A length that is not a multiple of five: 4/11 is 0.636, 5/11 is 0.545.
     expect(isRedundantTranslation("abcdefghijk", "abcdZZZZijk", "abcdefghijk")).toBe(true);
     expect(isRedundantTranslation("abcdefghijk", "abcdZZZZZjk", "abcdefghijk")).toBe(false);
-    // Repeated characters are counted, not treated as a set of letters.
     expect(isRedundantTranslation("aaaaaa", "bbbbbb", "aaaaaa")).toBe(false);
     expect(isRedundantTranslation("aaaaaa", "aaaaab", "aaaaaa")).toBe(true);
-    // The same letters in another order share every character but are no echo.
     expect(isRedundantTranslation("abcdefghij", "jihgfedcba", "abcdefghij")).toBe(false);
   });
 
   it("keeps a genuine short translation while exact short echoes stay redundant", () => {
-    // "Non" (fr) vs "No" (en) folds short with similarity 0.667: a real
-    // translation, not an echo.
     expect(isRedundantTranslation("Non", "No", "Non")).toBe(false);
-    // The short-line rule is still the exact fold match.
     expect(isRedundantTranslation("No", "no", "No")).toBe(true);
   });
 });
@@ -878,12 +855,10 @@ describe("translation display", () => {
       translation: "To break",
     };
     const lyrics = result({ lines: [kanji] });
-    // Romanized mode: the romanization is the main line, never beside the kanji.
     expect(selectLyricsDisplay(lyrics, "Song", "romanized").lines[0]).toMatchObject({
       text: "Koware",
       translation: "To break",
     });
-    // Original mode: the kanji is the main line, same secondary translation.
     expect(selectLyricsDisplay(lyrics, "Song", "original").lines[0]).toMatchObject({
       text: "壊れ",
       translation: "To break",
@@ -893,7 +868,6 @@ describe("translation display", () => {
 
 describe("romanized spacing", () => {
   it("concatenates syllables of one word and separates words as lrc.red breaks them", () => {
-    // GO GHOST L3 shapes: adjacent spans are syllables, spaced spans are words.
     const lyrics = result({
       lines: [
         line(1_000, ["壊", "れ", "かけ", "の", "日々", "さ", "え", "も"], {

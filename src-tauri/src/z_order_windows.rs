@@ -56,9 +56,6 @@ fn reassert_if_needed(
     overlay_hwnd: HWND,
     settings_hwnd: Option<HWND>,
 ) -> windows::core::Result<()> {
-    // SAFETY: The handles are obtained from Tauri and the Windows foreground-window API.
-    // Every operation is observational except SetWindowPos, which preserves position, size,
-    // and activation so the foreground application keeps receiving input.
     unsafe {
         let foreground_hwnd = GetForegroundWindow();
         let foreground_exists = !foreground_hwnd.is_invalid();
@@ -82,8 +79,6 @@ fn reassert_if_needed(
             SetWindowPos(overlay_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, REASSERT_FLAGS)?;
         }
 
-        // Keep the settings window above the lyrics overlay while it is open, without
-        // stealing focus when another app is active.
         if let Some(settings_hwnd) = settings_hwnd
             && IsWindowVisible(settings_hwnd).as_bool()
             && (foreground_is_settings || !foreground_is_same_app)
@@ -124,9 +119,6 @@ fn should_reassert_overlay(
     overlay_visible
         && foreground_exists
         && !foreground_is_overlay
-        // Settings is also always-on-top. Reasserting over it drops the settings UI
-        // behind the lyrics overlay whenever another topmost window (or media update
-        // timing) races the monitor loop.
         && !foreground_is_same_app
         && foreground_visible
         && foreground_is_topmost

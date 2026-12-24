@@ -1,15 +1,8 @@
 export const PAUSE_POSITION_TOLERANCE_MS = 750;
 const PLAYING_FALLBACK_TOLERANCE_MS = 10_000;
 export const RESUME_CONFIRMATION_PROGRESS_MS = 100;
-// A position that jumps away from the clock is believed once a second sample, at least this
-// long after the first, has moved on as time would have since, to within the tolerance. The
-// tolerance stays below the gap: a sample that stands still is off by the whole gap, and must
-// not be believed.
 const DISCONTINUITY_CONFIRMATION_GAP_MS = 1_000;
 const DISCONTINUITY_CONFIRMATION_TOLERANCE_MS = 600;
-// Players republish their timeline with positions that lag by up to a second or so. A playing
-// sample this far behind the clock is held as suspect, whatever event announced it, until a
-// later one agrees. A further step back is a seek or a loop, and is believed at once.
 const BACKWARD_JITTER_MIN_MS = 250;
 const BACKWARD_JITTER_MAX_MS = 3_000;
 
@@ -82,8 +75,6 @@ export class PlaybackClock {
           !allowPlayingDiscontinuity &&
           livePositionMs !== null &&
           Math.abs(media.positionMs - livePositionMs) > PLAYING_FALLBACK_TOLERANCE_MS);
-      // One odd sample is stale data, but a song that restarted or was sought keeps
-      // reporting positions that move on from the first, which settles it.
       const useLivePosition = discontinuous && !this.confirmsDiscontinuity(media, sampledAtMs);
       this.pendingDiscontinuity = useLivePosition
         ? { positionMs: media.positionMs, sampledAtMs }

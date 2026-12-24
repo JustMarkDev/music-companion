@@ -68,7 +68,6 @@ describe("PlaybackClock", () => {
     const restarted = (positionMs: number) => sample({ positionMs });
 
     it("is followed once a second sample moves on from it as time would have", () => {
-      // The song was restarted at 36 s; no media event announced it.
       const clock = new PlaybackClock(0, 36_000);
       const first = clock.apply(
         sample({ positionMs: 36_000 }),
@@ -99,7 +98,6 @@ describe("PlaybackClock", () => {
       const clock = new PlaybackClock(0, 38_000);
       clock.apply(sample({ positionMs: 38_000 }), restarted(1_200), true, 2_000, false);
 
-      // The poll scheduled 1.1 s later reads the same stale position.
       const second = clock.apply(restarted(1_200), restarted(1_200), true, 3_100, false);
       expect(second.usedLivePosition).toBe(true);
       expect(second.selectedPositionMs).toBe(41_100);
@@ -160,7 +158,6 @@ describe("PlaybackClock", () => {
 
   describe("a playing sample that lags a little behind the clock", () => {
     it("is held, even from a media event, so the lyrics do not step back", () => {
-      // 44.5 s on the clock, but a republished timeline reports 43.4 s.
       const clock = new PlaybackClock(0, 43_500);
       const update = clock.apply(
         sample({ positionMs: 43_500 }),

@@ -22,8 +22,6 @@ mod ttml;
 
 use lyrics::LyricsResult;
 
-// Each platform provides its own media, backdrop, and stacking backend behind a
-// shared interface, so the orchestration below stays platform-neutral.
 #[cfg(target_os = "macos")]
 #[path = "media_macos.rs"]
 mod media;
@@ -96,9 +94,6 @@ impl MediaState {
     }
 }
 
-/// When the media read in flight started. A read that never returns (a hung helper
-/// process, a WinRT call that never completes) is given up on after
-/// `MEDIA_QUERY_STUCK_AFTER`, or every later poll would get the cached state forever.
 static MEDIA_QUERY_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 const MEDIA_QUERY_STUCK_AFTER: Duration = Duration::from_secs(10);
 static LATEST_LYRICS_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -138,8 +133,6 @@ async fn get_media_state() -> Result<MediaState, String> {
     }
 }
 
-/// Claims the right to read the media session, or `None` while a read that began
-/// less than `MEDIA_QUERY_STUCK_AFTER` ago is still running.
 fn begin_media_query(slot: &Mutex<Option<Instant>>, now: Instant) -> Option<Instant> {
     let mut started = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if started.is_some_and(|at| now.saturating_duration_since(at) < MEDIA_QUERY_STUCK_AFTER) {
@@ -149,7 +142,6 @@ fn begin_media_query(slot: &Mutex<Option<Instant>>, now: Instant) -> Option<Inst
     Some(now)
 }
 
-/// Releases the claim, unless a newer read took over from this one while it was stuck.
 fn end_media_query(slot: &Mutex<Option<Instant>>, claimed_at: Instant) {
     let mut started = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if *started == Some(claimed_at) {
@@ -192,9 +184,6 @@ fn retain_cached_media_when_session_disappears(
         return state;
     };
 
-    // Some players unregister their media session when playback is paused.
-    // Keep the latest track visible and freeze its clock until the system reports
-    // another session, rather than clearing the overlay immediately.
     cached.is_playing = false;
     cached.playback_rate = None;
     cached.status = "Paused session unavailable".to_string();
@@ -218,7 +207,6 @@ mod media_state_tests {
         assert_eq!(begin_media_query(&slot, start), None);
         assert!(begin_media_query(&slot, start + MEDIA_QUERY_STUCK_AFTER).is_some());
 
-        // The stuck read finishing late must not release its successor's claim.
         end_media_query(&slot, first);
         assert_eq!(
             begin_media_query(&slot, start + MEDIA_QUERY_STUCK_AFTER),
@@ -304,8 +292,6 @@ async fn fetch_lyrics(
     result
 }
 
-/// Word-timed lyrics for a song, from lrc.red's alignment model. `None` when
-/// lrc.red cannot time it; an error is worth retrying later.
 #[tauri::command]
 async fn sync_lyrics_words(
     title: String,
@@ -315,8 +301,6 @@ async fn sync_lyrics_words(
     lyrics::sync_words(&title, &artist, duration_ms).await
 }
 
-/// The autostart plugin registers a `Run` key on Windows and a launch agent on
-/// macOS, which keeps one implementation for both platforms.
 #[tauri::command]
 fn get_start_at_login(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
@@ -340,9 +324,6 @@ fn set_start_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String
 
 #[tauri::command]
 fn set_always_on_top(window: tauri::Window, enabled: bool) -> Result<(), String> {
-    // Tauri would drop the overlay back to the standard floating level, which is
-    // below fullscreen windows. Its change lands after any level set here, so on
-    // macOS the overlay level alone does the job.
     #[cfg(target_os = "macos")]
     if enabled && let Some(overlay) = window.get_webview_window("main") {
         return overlay_z_order::apply(&overlay);
@@ -381,10 +362,6 @@ fn show_settings_window(app: tauri::AppHandle) -> Result<(), String> {
         .set_always_on_top(true)
         .map_err(|error| error.to_string())?;
 
-    // macOS orders windows strictly by level, so the standard always-on-top level
-    // would leave the settings window stuck behind the raised overlay. Matching the
-    // overlay's level restores the Windows behaviour, where focus decides which of
-    // the two is in front.
     #[cfg(target_os = "macos")]
     overlay_z_order::apply(&window)?;
 
@@ -411,7 +388,6 @@ fn release_hotkeys_and_exit(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
-/// Where a feedback report may be sent: the new-issue page of this project's repository.
 const FEEDBACK_ISSUES_URL: &str = "https://github.com/JustMarkDev/music-companion/issues/new?";
 
 fn is_feedback_address(url: &str) -> bool {
@@ -419,8 +395,6 @@ fn is_feedback_address(url: &str) -> bool {
         && !url.chars().any(|char| char.is_control() || char == ' ')
 }
 
-/// Opens a new GitHub issue, already filled in by the app, in the default browser.
-/// Only this repository's new-issue page is opened, whatever the page asks for.
 #[tauri::command]
 fn open_feedback_issue(url: String) -> Result<(), String> {
     if !is_feedback_address(&url) {
@@ -466,7 +440,6 @@ pub fn run() {
                 Some("volumeDown") => Some(false),
                 _ => None,
             } {
-                // Off the shortcut handler, which must not wait on a script or a key press.
                 std::thread::spawn(move || {
                     if let Err(error) = media::change_volume(up) {
                         eprintln!("[volume] unable to change the volume: {error}");
@@ -501,7 +474,6 @@ pub fn run() {
         })
         .build();
 
-    // Must be registered first so a second launch exits before other plugins start.
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -569,13 +541,8 @@ pub fn run() {
         .expect("failed to run Music Companion");
 }
 
-/// Where the pointer lands, in logical pixels below the window's top edge. This is
-/// inside the drag strip of both the overlay and the settings header.
 const TITLE_BAR_CURSOR_OFFSET: f64 = 16.0;
 
-/// Where to warp the pointer so a window that just took focus can be dragged at once,
-/// or `None` when the pointer is already over the window, as after a click. All values
-/// are physical pixels except `scale`.
 fn title_bar_cursor_target(
     cursor: (f64, f64),
     origin: (f64, f64),
@@ -594,13 +561,9 @@ fn title_bar_cursor_target(
     })
 }
 
-/// Set just before a programmatic focus so the resulting focus event leaves the pointer
-/// alone; only keyboard switching should move it.
 static SKIP_FOCUS_CURSOR_WARP: AtomicBool = AtomicBool::new(false);
 
-/// Focuses a window without moving the pointer to its title bar.
 fn focus_without_cursor_warp(window: &WebviewWindow) -> tauri::Result<()> {
-    // An already focused window raises no event, which would leave the flag set.
     if !window.is_focused()? {
         SKIP_FOCUS_CURSOR_WARP.store(true, Ordering::SeqCst);
     }
@@ -611,7 +574,6 @@ fn focus_without_cursor_warp(window: &WebviewWindow) -> tauri::Result<()> {
     result
 }
 
-/// Moves the pointer onto the title bar after Cmd+Tab or Alt+Tab focuses a window.
 fn move_cursor_to_title_bar(window: &tauri::Window) {
     let (Ok(cursor), Ok(origin), Ok(size), Ok(scale)) = (
         window.cursor_position(),
@@ -627,8 +589,6 @@ fn move_cursor_to_title_bar(window: &tauri::Window) {
         (f64::from(size.width), f64::from(size.height)),
         scale,
     ) {
-        // tao takes client-area coordinates on Windows and adds the inner position on
-        // macOS, so both want the target relative to the inner position.
         let Ok(inner) = window.inner_position() else {
             return;
         };
@@ -709,8 +669,6 @@ fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
         });
 
     if let Some(icon) = app.default_window_icon() {
-        // A template icon lets the macOS menu bar recolour the glyph for light,
-        // dark, and tinted appearances.
         #[cfg(target_os = "macos")]
         {
             builder = builder.icon_templated(icon.clone());

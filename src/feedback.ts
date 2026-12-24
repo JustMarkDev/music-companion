@@ -1,9 +1,7 @@
 import type { LyricsMode } from "./lyrics";
 
-/** Where feedback goes: the repository's new-issue page, filled in by the app. */
 export const FEEDBACK_ISSUES_URL = "https://github.com/JustMarkDev/music-companion/issues/new";
 
-/** GitHub refuses addresses much longer than this, so a report stays well under it. */
 const MAX_URL_LENGTH = 6_000;
 
 export type FeedbackReport = {
@@ -12,7 +10,6 @@ export type FeedbackReport = {
   language: string;
   lyricsScript: string;
   wordSync: boolean;
-  /** What the player reports; null when nothing is playing. */
   song: {
     title: string;
     artist: string;
@@ -21,13 +18,11 @@ export type FeedbackReport = {
     player: string;
   } | null;
   lyricsMode: LyricsMode;
-  /** What the app found for the song; null when it found nothing. */
   lyrics: {
     trackName: string;
     artistName: string;
     albumName: string;
     wordTimed: boolean;
-    /** Which service the lyrics came from. */
     source?: string;
     lines: number;
   } | null;
@@ -48,15 +43,10 @@ function formatLength(durationMs: number | null) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Text that is safe on one line of a markdown list. */
 function inline(value: string) {
   return value.replace(/\s+/g, " ").trim() || "unknown";
 }
 
-/**
- * The issue a report becomes: always the same sections, so every report can be read
- * the same way. It is in English whatever the app's language, for the maintainer.
- */
 export function buildFeedbackIssue(report: FeedbackReport) {
   const song = report.song;
   const title = song
@@ -106,7 +96,6 @@ export function buildFeedbackIssue(report: FeedbackReport) {
   url.searchParams.set("title", title);
   url.searchParams.set("body", body);
   url.searchParams.set("labels", "lyrics-feedback");
-  // A long song name could push the address over the limit; the details come first.
   const address =
     url.toString().length <= MAX_URL_LENGTH
       ? url.toString()

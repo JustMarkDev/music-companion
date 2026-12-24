@@ -12,8 +12,6 @@ export default defineConfig({
     ignorePatterns: ["src-tauri/**"],
   },
   fmt: {
-    // `src-tauri/vendor` is the pinned MediaRemote adapter submodule, which must
-    // stay byte-identical to upstream.
     ignorePatterns: ["src-tauri/gen/**", "src-tauri/vendor/**"],
   },
   server: {

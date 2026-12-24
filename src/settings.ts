@@ -1,10 +1,8 @@
 export type AccentMode = "dynamic" | "manual";
 export type BackdropMaterial = "mica" | "acrylic";
 export type HotkeyAction = "pinned" | "next" | "previous" | "playPause" | "volumeUp" | "volumeDown";
-/** The language of the interface; the lyrics are always in the song's own. */
 export type Language = "en" | "it";
 export type Platform = "windows" | "macos";
-/** Which script the lyrics are written in; "both" puts the romanization under the original. */
 export type LyricsScript = "original" | "romanized" | "both";
 
 export type SettingsState = {
@@ -14,12 +12,9 @@ export type SettingsState = {
   fontSize: number;
   lineSpacing: number;
   lyricsScript: LyricsScript;
-  /** Shows lrc.red's translation under each line that has one. */
   showTranslation: boolean;
-  /** Asks lrc.red to time every word of songs whose lyrics are not word-timed. */
   wordSync: boolean;
   startAtLogin: boolean;
-  /** Hides the overlay to the tray on launch instead of showing it. */
   startMinimized: boolean;
   language: Language;
   accentMode: AccentMode;
@@ -37,8 +32,6 @@ const WINDOWS_HOTKEYS: Record<HotkeyAction, string> = {
   volumeDown: "Ctrl+ArrowDown",
 };
 
-// macOS reserves Ctrl+Arrow for Mission Control, so the transport and volume shortcuts add
-// Command. Super is the accelerator name the global-shortcut plugin expects.
 const MACOS_HOTKEYS: Record<HotkeyAction, string> = {
   pinned: "Shift+Super+KeyL",
   next: "Ctrl+Super+ArrowRight",
@@ -52,10 +45,6 @@ export function defaultHotkeysFor(platform: Platform): Record<HotkeyAction, stri
   return { ...(platform === "macos" ? MACOS_HOTKEYS : WINDOWS_HOTKEYS) };
 }
 
-/**
- * Stored settings are decoded before any command can resolve, so the platform has
- * to be known synchronously. Both supported webviews report it unambiguously.
- */
 export function detectPlatform(
   userAgent: string = globalThis.navigator?.userAgent ?? "",
 ): Platform {
@@ -117,8 +106,6 @@ export function decodeSettings(stored: string | null): SettingsState {
       accentColor: isHexColor(value.accentColor)
         ? normalizeHexColor(value.accentColor)
         : DEFAULT_SETTINGS.accentColor,
-      // Windows only offers Acrylic; a stored Mica choice from an older
-      // version migrates back to the single backdrop instead of lingering.
       backdropMaterial:
         PLATFORM === "windows" ? "acrylic" : value.backdropMaterial === "mica" ? "mica" : "acrylic",
       hotkeys: {
@@ -135,7 +122,6 @@ export function decodeSettings(stored: string | null): SettingsState {
   }
 }
 
-// Settings saved before "both" existed stored a boolean `romanizedLyrics`.
 function decodeLyricsScript(value: Record<string, unknown>): LyricsScript {
   const script = value.lyricsScript;
   if (script === "original" || script === "romanized" || script === "both") return script;

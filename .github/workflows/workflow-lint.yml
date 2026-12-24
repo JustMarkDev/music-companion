@@ -1,7 +1,5 @@
 name: Workflow lint
 
-# actionlint catches broken workflow syntax and shell mistakes; zizmor catches security problems
-# (unpinned actions, template injection, excessive permissions, cache poisoning).
 on:
   pull_request:
     paths:
@@ -35,7 +33,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # SC2016 fires on `gh api -f query='...$id...'` strings that are meant to stay literal.
       - name: actionlint
         run: >-
           docker run --rm -v "$PWD:/repo" -w /repo

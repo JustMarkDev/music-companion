@@ -1,24 +1,19 @@
 import { isSameCachedVariant, type LyricsResult, type PlaybackVariant } from "./lyrics";
 
-// Where the cache lived before it moved to IndexedDB. Those copies hold LRC text
-// from providers that are gone, so they are removed rather than carried over.
 const OBSOLETE_LYRICS_CACHE_STORAGE_KEYS = [
   "music-companion-lyrics-cache-v3",
   "music-companion-lyrics-cache-v4",
   "music-companion-lyrics-cache-v5",
 ];
 export const MAX_PERSISTED_LYRICS = 10_000;
-/** Lyrics kept in memory besides the index; the rest are read from the store on demand. */
 const MAX_LOADED_RESULTS = 64;
 
 type StorageAdapter = Pick<Storage, "removeItem">;
 
-/** What is known about a cached song without its lyrics, which are the bulk of the data. */
 export type IndexRecord = {
   id: number;
   variant: PlaybackVariant;
   cachedAt: number;
-  /** True once word timing was requested for the song and nothing more can be had. */
   wordSyncAttempted?: boolean;
 };
 
@@ -34,7 +29,6 @@ export type LyricsStore = {
 export type PutOptions = { wordSyncAttempted?: boolean };
 
 type CacheEntry = IndexRecord & {
-  /** `null` is a cached miss, `undefined` is a result that is in the store but not loaded. */
   result: LyricsResult | null | undefined;
 };
 
@@ -68,8 +62,6 @@ export class LyricsCache {
     const generation = this.generation;
     const result = await this.readFromStore(entry);
     if (generation !== this.generation) return undefined;
-    // A put or an eviction during the read may have replaced the entry, which
-    // then must not come back; what is indexed now is the answer.
     if (!this.isIndexed(entry)) return this.get(variant);
     if (!result) {
       this.drop(entry);
@@ -106,7 +98,6 @@ export class LyricsCache {
     return true;
   }
 
-  /** Records that word timing cannot be had for this song, so it is not asked for again. */
   async markWordSyncAttempted(variant: PlaybackVariant) {
     await this.ensureLoaded();
     const entry = this.find(variant);
@@ -115,11 +106,6 @@ export class LyricsCache {
     if (entry.result !== null) void this.enqueue(() => this.store.writeIndex(toIndexRecord(entry)));
   }
 
-  /**
-   * Forgets one song, so a retry after a transient failure looks it up again
-   * instead of reusing the cached miss. Persisted hits are removed from the
-   * store as well; anything else is memory-only.
-   */
   async forget(variant: PlaybackVariant) {
     await this.ensureLoaded();
     const matching = (this.entriesByMetadataKey.get(variant.metadataKey) ?? []).filter((entry) =>
@@ -139,7 +125,6 @@ export class LyricsCache {
     await this.enqueue(() => this.store.clear());
   }
 
-  /** Resolves once every write queued so far has reached the store. */
   flush() {
     return this.writes;
   }
@@ -153,7 +138,6 @@ export class LyricsCache {
     const generation = this.generation;
     try {
       const records = await this.store.readIndex();
-      // Clearing while the index is still being read must not bring it back.
       if (generation !== this.generation) return;
       for (const record of records.filter(isIndexRecord).sort((a, b) => a.id - b.id)) {
         this.entries.push({ ...record, result: undefined });
@@ -196,14 +180,12 @@ export class LyricsCache {
     for (const entry of removed) this.drop(entry);
   }
 
-  /** Drops the songs stored longest ago; a play does not renew them. */
   private trimToLimit() {
     const overflow = this.entries.length - MAX_PERSISTED_LYRICS;
     if (overflow <= 0) return;
     for (const entry of this.entries.slice(0, overflow)) this.drop(entry);
   }
 
-  /** Forgets an entry in memory and in the store. */
   private drop(entry: CacheEntry) {
     const index = this.entries.indexOf(entry);
     if (index >= 0) this.entries.splice(index, 1);
@@ -212,7 +194,6 @@ export class LyricsCache {
     if (entry.result !== null) void this.enqueue(() => this.store.remove([entry.id]));
   }
 
-  /** Keeps the most recently used lyrics in memory and lets go of the rest. */
   private touch(entry: CacheEntry) {
     this.loadedResults.delete(entry);
     this.loadedResults.add(entry);
@@ -225,7 +206,6 @@ export class LyricsCache {
 
   private async readFromStore(entry: CacheEntry) {
     try {
-      // Reads wait for pending writes, so a result just put is never missed.
       await this.writes;
       const result = await this.store.readResult(entry.id);
       return isLyricsResult(result) ? result : undefined;
@@ -298,7 +278,6 @@ export class LyricsCache {
   }
 }
 
-/** A store that keeps everything in memory: the fallback without IndexedDB, and the test double. */
 export class MemoryLyricsStore implements LyricsStore {
   private records = new Map<number, IndexRecord>();
   private results = new Map<number, LyricsResult>();
@@ -333,10 +312,6 @@ const DATABASE_VERSION = 2;
 const INDEX_STORE = "lyrics-index";
 const RESULT_STORE = "lyrics-results";
 
-/**
- * One record per song, with the index apart from the lyrics so that opening the
- * app reads a few hundred kilobytes instead of every cached lyric.
- */
 export class IndexedDbLyricsStore implements LyricsStore {
   private database: Promise<IDBDatabase> | null = null;
 
@@ -394,7 +369,6 @@ export class IndexedDbLyricsStore implements LyricsStore {
           request.result.createObjectStore(INDEX_STORE, { keyPath: "id" });
           request.result.createObjectStore(RESULT_STORE);
         } else if (event.oldVersion < 2) {
-          // Version 1 held LRC text from providers that are gone.
           request.transaction!.objectStore(INDEX_STORE).clear();
           request.transaction!.objectStore(RESULT_STORE).clear();
         }
@@ -402,14 +376,12 @@ export class IndexedDbLyricsStore implements LyricsStore {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    // A failed open is retried by the next call instead of failing forever.
     this.database.catch(() => {
       this.database = null;
     });
     return this.database;
   }
 
-  /** Runs one transaction and resolves with the last request's value once it has committed. */
   private async run<T>(
     names: string[],
     mode: IDBTransactionMode,
@@ -426,23 +398,14 @@ export class IndexedDbLyricsStore implements LyricsStore {
   }
 }
 
-/** The cache the app uses: IndexedDB where it exists, memory otherwise. */
 export function createLyricsCache(obsoleteStorage: StorageAdapter | null) {
   const store =
     typeof indexedDB === "undefined" ? new MemoryLyricsStore() : new IndexedDbLyricsStore();
   return new LyricsCache(store, obsoleteStorage);
 }
 
-/** Where the version of the app that last used the cache is kept. */
 export const CACHE_APP_VERSION_STORAGE_KEY = "music-companion-lyrics-cache-app-version";
 
-/**
- * Empties the cache the first time a version of the app runs on it. A release
- * may find lyrics where the last one found none, or fix lyrics that were not the
- * song's, and the cache would keep showing what the old lookup answered. The
- * version is recorded only once the cache is empty, so a failed clear is retried
- * at the next start. Resolves true when the cache was emptied.
- */
 export async function clearForNewVersion(
   cache: Pick<LyricsCache, "clear">,
   appVersion: string,

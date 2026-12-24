@@ -34,7 +34,6 @@
   letter-spacing: 0.01em;
 }
 
-/* macOS draws frameless windows square, so the overlay rounds itself. */
 :root[data-platform="macos"] {
   --window-radius: 12px;
 }
@@ -128,12 +127,6 @@ button {
   background: transparent;
 }
 
-/* macOS Clear glass shows the desktop through it, so the text takes on the
-   accent there. The accent is lifted towards white first, so even a dark
-   accent stays readable, and each state keeps its own strength: sung words
-   are nearly white, the rest of the active line is the solid accent, and
-   other lines are a faint one. Windows keeps the standard white text on its
-   single Acrylic backdrop; see applySettings for the platform switch. */
 .overlay.accent-text {
   --accent-text: color-mix(in srgb, var(--accent) 70%, white);
   --title-color: var(--accent-text);
@@ -179,7 +172,6 @@ button {
   gap: 6px;
 }
 
-/* Window buttons stay out of the way until the pointer or keyboard reaches the overlay. */
 .window-actions {
   opacity: 0;
   transition: opacity 160ms ease;
@@ -236,7 +228,6 @@ button {
   background: #c4473a;
 }
 
-/* Window buttons are small keys, the same family as the ones in settings. */
 .icon-button {
   display: grid;
   width: 28px;
@@ -333,7 +324,6 @@ button {
   font-family: var(--lyrics-font);
   -webkit-mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
   mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
-  /* User setting is a multiplier; base size grows with the window so fullscreen stays readable. */
   font-size: calc(var(--lyric-size-scale, 1) * clamp(0.95rem, 0.4rem + 2.2vmin, 3.75rem));
 }
 
@@ -348,7 +338,6 @@ button {
   width: 0;
 }
 
-/* Room above the first line and below the last, so every active line can scroll to the center. */
 .lyrics-list::before,
 .lyrics-list::after {
   display: block;
@@ -405,8 +394,6 @@ button {
   animation: line-arrive 220ms ease-out;
 }
 
-/* Word-timed lines fill each word left to right. The glow moves from text-shadow,
-   which would show through the clipped gradient, to a filter on the whole line. */
 .lyric-line.word-synced.active {
   text-shadow: none;
   filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) 55%, transparent));
@@ -416,7 +403,6 @@ button {
   --word-progress: 0;
 }
 
-/* A word's reading fills with it, from the progress the word inherits. */
 .lyric-line.active .lyric-word,
 .lyric-line.active .lyric-word rt {
   color: transparent;
@@ -438,7 +424,6 @@ button {
   display: block;
 }
 
-/* Background vocals sit under the line, smaller, and fill word by word like the lead. */
 .lyric-background {
   display: block;
   margin-top: 0.12em;
@@ -447,7 +432,6 @@ button {
   opacity: 0.78;
 }
 
-/* Romanization of a whole line, when its words cannot carry their own. */
 .lyric-romanization {
   display: block;
   margin-top: 0.2em;
@@ -473,7 +457,6 @@ button {
   opacity: 0.82;
 }
 
-/* In a duet the lead singer's lines sit on the left and the other singer's on the right. */
 .lyric-line.voice-lead,
 .lyric-line.voice-second {
   max-width: 88%;
@@ -519,9 +502,6 @@ button {
   transform: scale(var(--active-lyric-scale));
 }
 
-/* A failed lookup offers a retry, so a transient lrc.red failure never needs a
-   settings round-trip to recover. A definitive miss offers guidance instead:
-   asking the provider again would return the same miss. */
 .empty-retry {
   padding: 4px 14px 6px;
   color: var(--ui-text);
@@ -600,8 +580,6 @@ button {
   }
 }
 
-/* ---------- Settings: tactile, chunky and a little bouncy ---------- */
-
 .settings-panel {
   position: absolute;
   inset: 0;
@@ -639,7 +617,6 @@ button {
   line-height: 1.35;
 }
 
-/* Windows gets a title bar with its own caption buttons; macOS gets traffic lights. */
 .settings-titlebar {
   display: flex;
   flex: none;
@@ -730,7 +707,6 @@ button {
   background: #febc2e;
 }
 
-/* Settings has nothing to zoom, so the third light stays dim like a disabled one. */
 .traffic-lights .traffic-zoom {
   background: rgb(255 255 255 / 0.18);
 }
@@ -746,7 +722,6 @@ button {
   padding: 6px 18px 4px;
 }
 
-/* The one 3D primitive: a chunky key that sinks when pressed. */
 .key {
   position: relative;
   display: inline-flex;
@@ -812,7 +787,6 @@ button {
   font-size: 13px;
 }
 
-/* The open tab keeps the same height as the others, so every label sits on one line. */
 .settings-tabs .key.active {
   color: var(--on-accent);
   background: linear-gradient(color-mix(in srgb, var(--accent) 80%, #fff), var(--accent));
@@ -891,7 +865,6 @@ div.setting-row {
   font-size: 13px;
 }
 
-/* Sliders: a recessed groove, an accent fill and a cream bead. */
 .slider-row {
   display: grid;
   gap: 6px;
@@ -916,8 +889,6 @@ div.setting-row {
   border-radius: 99px;
 }
 
-/* Liquid Glass has no blur amount, only its Clear and Regular styles, so macOS
-   leaves the frosting to the Overlay glass choice. */
 :root[data-platform="macos"] .slider-row:has(#blur-intensity) {
   display: none;
 }
@@ -1000,7 +971,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   transform: scale(1.18);
 }
 
-/* A switch whose knob squishes while it is held. */
 .switch {
   position: relative;
   flex: none;
@@ -1048,8 +1018,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   left: calc(100% - 31px);
 }
 
-/* Accent: a colour wheel and candy presets. The switch row sits at the bottom so
-   the card lines up with the slider card beside it. */
 .accent-card {
   justify-content: space-between;
 }
@@ -1172,7 +1140,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   background: var(--ui-well);
 }
 
-/* Picture choices: you pick what it looks like, not what it is called. */
 .choices {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1210,7 +1177,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   line-height: 1.3;
 }
 
-/* The language switch: two small keys in a setting row, the chosen one outlined. */
 .language-choices {
   display: flex;
   gap: 8px;
@@ -1274,13 +1240,11 @@ input[type="range"]:active::-webkit-slider-thumb {
   backdrop-filter: blur(9px);
 }
 
-/* Mica is an opaque tint rather than a blur, so its sample hides what is behind. */
 :root[data-platform="windows"] .glass-mica::after {
   background: rgb(44 40 51 / 0.88);
   backdrop-filter: none;
 }
 
-/* Windows only offers Acrylic, so there is no glass choice to show. */
 :root[data-platform="windows"] #backdrop-material-card {
   display: none;
 }
@@ -1297,7 +1261,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   background: var(--ui-well);
 }
 
-/* Shortcuts: each one is a row of keycaps you click to re-record. */
 .hotkey-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1335,7 +1298,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   gap: 6px;
 }
 
-/* Bottom padding matches the keycaps' 3px side, so they centre on the label. */
 .hotkey-input {
   display: flex;
   gap: 6px;
@@ -1450,8 +1412,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   opacity: 0.7;
 }
 
-/* ---------- Toasts ---------- */
-
 .toast-region {
   position: fixed;
   bottom: 18px;
@@ -1510,11 +1470,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   stroke-width: 2;
 }
 
-/* On the overlay a toast is a small one-line pill, so it never covers the lyrics.
-   The content column is allowed to shrink and the title ellipsizes, so a long
-   action label (e.g. "Pinned · … to unpin") stays centered instead of
-   overflowing the pill. The description is settings-only; the pill keeps just
-   the title to stay one line. */
 body:not(.settings-window) .toast {
   grid-template-columns: 16px minmax(0, 1fr);
   gap: 7px;
@@ -1575,8 +1530,6 @@ body:not(.settings-window) .toast-description {
   line-height: 1.4;
 }
 
-/* ---------- Settings window ---------- */
-
 .settings-window .shell {
   background: transparent;
 }
@@ -1613,8 +1566,6 @@ input:focus-visible {
   }
 }
 
-/* Narrow settings windows stack the columns and drop the tab icons, so the tabs
-   clear the traffic lights. */
 @media (max-width: 640px) {
   .settings-grid,
   .hotkey-grid {

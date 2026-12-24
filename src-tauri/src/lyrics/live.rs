@@ -1,29 +1,3 @@
-//! A live fuzzer for the lyrics lookup. It sends real songs, as a player would
-//! name them and as it would mangle them, through the same lrc.red, Unison and LRCLIB
-//! code the app runs, and reports every answer that is wrong, missing, not
-//! synced or not romanized.
-//!
-//! The songs are `fixtures/lyrics-corpus.json`: real recordings with the title,
-//! artist and length each iTunes storefront gives them (a Japanese storefront
-//! says "米津玄師", an American one "Kenshi Yonezu"). Each variant is asked for as
-//! it is, and the first one again with a few typical player quirks applied
-//! (`Mutation`), where the answer must not change.
-//!
-//! It needs the network and is slow, so it is ignored by default:
-//!
-//! ```text
-//! bun run fuzz:lyrics
-//! LYRICS_FUZZ_FILTER=yonezu bun run fuzz:lyrics
-//! ```
-//!
-//! Environment: `LYRICS_FUZZ_FILTER` (substring of a title or artist),
-//! `LYRICS_FUZZ_MUTANTS` (quirked queries per song, default 2),
-//! `LYRICS_FUZZ_CONCURRENCY` (default 3), `LYRICS_FUZZ_CATEGORY` (only songs of
-//! that category), `LYRICS_FUZZ_SAMPLE` (every n-th song only, from the
-//! `LYRICS_FUZZ_OFFSET`-th), `LYRICS_FUZZ_OUT` (report directory,
-//! default `target/lyrics-fuzz`) and `LYRICS_FUZZ_STRICT=1` (fail when the app
-//! would show lyrics of another song).
-
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -34,15 +8,10 @@ use tokio::task::JoinSet;
 
 const CORPUS: &str = include_str!("../../fixtures/lyrics-corpus.json");
 
-/// Within this a recording is the playing one (lrc.red's own tolerance).
 const LENGTH_TOLERANCE_MS: u64 = 3_000;
-/// Fewer lines than this is a stub, not a synced song.
 const MIN_LINES: usize = 4;
-/// The last line must start in the last half of the song for it to be whole.
 const MIN_COVERAGE: f64 = 0.5;
-/// Share of the Japanese lines that must have a romanization.
 const MIN_ROMANIZED: f64 = 0.8;
-/// Below this, two providers' lyrics are not the same song.
 const MIN_AGREEMENT: f64 = 0.25;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,12 +19,9 @@ const MIN_AGREEMENT: f64 = 0.25;
 struct Song {
     category: String,
     duration_ms: u64,
-    /// Overrides what the category says about the lyrics being Japanese.
     #[serde(default)]
     expect_japanese: Option<bool>,
     variants: Vec<Variant>,
-    /// Set for a query that asks for a shortened edit, whose lyrics are the full
-    /// recording's and so are longer than the length asked for.
     #[serde(skip)]
     edited: bool,
 }
@@ -80,49 +46,28 @@ fn corpus() -> Vec<Song> {
     serde_json::from_str(CORPUS).expect("lyrics corpus parses")
 }
 
-/// A way a player or a library tags a song that is not how the catalog names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mutation {
     AsIs,
-    /// "Title (feat. Guest Artist)".
     FeatTitle,
-    /// "Title - Remastered 2011".
     RemasterTitle,
-    /// "Title (TV Size)": the full recording is what lrc.red has.
     TvSizeTitle,
-    /// "Artist & Guest Artist".
     JoinedArtist,
-    /// "Artist feat. Guest Artist".
     FeatArtist,
-    /// "ARTIST" and "TITLE".
     Shouting,
-    /// "Artist - Title" with a channel as the artist, as video sites file songs.
     ArtistInTitle,
-    /// Accents written as a letter plus a combining mark, as macOS files do.
     DecomposedAccents,
-    /// Voiced kana written as the plain kana plus a combining mark, as macOS files do.
     DecomposedKana,
-    /// ’ where the catalog has '.
     CurlyApostrophe,
-    /// The player's length a second longer than the catalog's.
     LongerBy1s,
-    /// And a second shorter.
     ShorterBy1s,
-    /// Spaces the player pads the tags with.
     PaddedTags,
-    /// The player's length two seconds longer, the edge of what LRCLIB accepts.
     LongerBy2s,
-    /// And two seconds shorter.
     ShorterBy2s,
-    /// Letters written full-width ("Ｌｅｍｏｎ"), as Japanese tag editors do.
     FullWidth,
-    /// "Title (Official Video)" or "Title [Lyric Video]", as video sites name songs.
     VideoTitle,
-    /// "Artist - Topic", the channel YouTube Music files a song under.
     TopicArtist,
-    /// "Yonezu Kenshi" for "Kenshi Yonezu": the family name first.
     ReversedArtist,
-    /// The title of one storefront with the artist of another ("Lemon" by "米津玄師").
     CrossVariant,
 }
 
@@ -149,7 +94,6 @@ const MUTATIONS: [Mutation; 20] = [
     Mutation::CrossVariant,
 ];
 
-/// Precomposed accented letters with their base letter and combining mark.
 const DECOMPOSITIONS: [(char, char, char); 24] = [
     ('à', 'a', '\u{300}'),
     ('è', 'e', '\u{300}'),
@@ -188,14 +132,10 @@ fn decompose(text: &str) -> String {
         .collect()
 }
 
-/// `text` with each voiced or semi-voiced kana split into its plain kana and the
-/// combining mark (が is か and U+3099), the way macOS spells file names.
 fn decompose_kana(text: &str) -> String {
     text.chars()
         .flat_map(|char| {
             let code = char as u32;
-            // Hiragana and katakana: the voiced form of か is か+1, of は is は+1 and the
-            // semi-voiced は+2; つ and う have their own places.
             let plain_and_mark = match char {
                 'ゔ' => Some(('う', '\u{3099}')),
                 'ヴ' => Some(('ウ', '\u{3099}')),
@@ -247,7 +187,6 @@ fn decompose_kana(text: &str) -> String {
         .collect()
 }
 
-/// ASCII letters, digits and punctuation as their full-width forms, and the space.
 fn full_width(text: &str) -> String {
     text.chars()
         .map(|char| match char {
@@ -258,8 +197,6 @@ fn full_width(text: &str) -> String {
         .collect()
 }
 
-/// The query a player would send for `variant` under `mutation`, or `None` when
-/// the quirk does not apply to the song. `others` are the song's other variants.
 fn mutate(
     mutation: Mutation,
     variant: &Variant,
@@ -335,7 +272,6 @@ fn mutate(
         }
         Mutation::TopicArtist => query.artist = format!("{artist} - Topic"),
         Mutation::ReversedArtist => {
-            // Only a name of two Latin words has a family name to put first.
             let words = artist.split(' ').collect::<Vec<_>>();
             if words.len() != 2 || !artist.is_ascii() {
                 return None;
@@ -343,7 +279,6 @@ fn mutate(
             query.artist = format!("{} {}", words[1], words[0]);
         }
         Mutation::CrossVariant => {
-            // The title of another storefront's listing, if it differs.
             let other = others
                 .iter()
                 .find(|other| other.title != title && other.artist != artist)?;
@@ -369,10 +304,6 @@ struct Query {
     duration_ms: u64,
 }
 
-/// Every query to run: each variant of each song as it is, and the first one
-/// under `mutants` quirks that apply. The quirks go to the songs they apply to
-/// least often first, so every quirk is exercised across the corpus even when
-/// few songs have accents or apostrophes.
 fn plan(songs: &[Song], filter: Option<&str>, mutants: usize) -> Vec<Query> {
     let mut queries = Vec::new();
     let mut used = [0usize; MUTATIONS.len()];
@@ -408,7 +339,6 @@ fn plan(songs: &[Song], filter: Option<&str>, mutants: usize) -> Vec<Query> {
                     })
                     .map(|(slot, mutation)| (slot, *mutation))
                     .collect::<Vec<_>>();
-                // The least used first; the song's position breaks ties differently per song.
                 applicable.sort_by_key(|(slot, _)| {
                     (
                         used[*slot],
@@ -461,18 +391,12 @@ fn line_romanized(line: &Line) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TitleMatch {
-    /// The playing title, or the playing title without its labels.
     Exact,
-    /// One title contains the other: a live version, a remix, a longer song.
     Loose,
-    /// Written in a script no spelling of the song has, so there is nothing to compare with.
     Unverified,
     Unrelated,
 }
 
-/// How the title lrc.red or LRCLIB answered with relates to the song. Judged
-/// independently of the app's own ranking, against every spelling the catalog
-/// gives the song.
 fn title_match(got: &str, song: &Song) -> TitleMatch {
     let mut best = TitleMatch::Unrelated;
     for variant in &song.variants {
@@ -501,9 +425,6 @@ fn title_match(got: &str, song: &Song) -> TitleMatch {
         };
         best = best.min(found);
     }
-    // A title in another script is only unverifiable when no spelling of the song
-    // is in its script: otherwise the song has a spelling to compare with, and
-    // this is not it.
     if best == TitleMatch::Unverified
         && song
             .variants
@@ -515,12 +436,8 @@ fn title_match(got: &str, song: &Song) -> TitleMatch {
     best
 }
 
-/// True when the artist an answer is credited to can be the song's: it names
-/// the same artist as some variant, or is written in another script than that
-/// variant, where nothing can be compared.
 fn artist_compatible(got: &str, song: &Song) -> bool {
     let got_normalized = normalize(got);
-    // An answer that names no artist says nothing against the song.
     if got_normalized.is_empty() {
         return true;
     }
@@ -535,12 +452,10 @@ fn artist_compatible(got: &str, song: &Song) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    // The lyrics are probably another song's.
     WrongLength,
     WrongTitle,
     WrongLanguage,
     Disagrees,
-    // The song is right but the lookup is poor.
     NotSynced,
     ShortSync,
     NoRomanization,
@@ -585,7 +500,6 @@ struct Problem {
     detail: String,
 }
 
-/// What a provider answered, and how it measures up against the song.
 #[derive(Debug, Clone)]
 struct Found {
     track: String,
@@ -596,10 +510,8 @@ struct Found {
     word_timed: bool,
     japanese_lines: usize,
     romanized_lines: usize,
-    /// The lyric text, lowercase and without punctuation, to compare providers.
     text: String,
     problems: Vec<Problem>,
-    /// What the provider sent, to choose between the providers as the app does.
     raw: Box<LyricsResult>,
 }
 
@@ -628,7 +540,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
 
     if let Some(duration) = result.duration.filter(|_| !song.edited) {
         let difference = (duration * 1_000).abs_diff(song.duration_ms);
-        // lrc.red rounds the length to whole seconds.
         if difference > LENGTH_TOLERANCE_MS + 500 {
             problem(
                 Kind::WrongLength,
@@ -636,14 +547,12 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
             );
         }
     }
-    // An artist credited in another script cannot be compared, so it vouches for nothing.
     let artist_fits = artist_compatible(&result.artist_name, song);
     match title_match(&result.track_name, song) {
         TitleMatch::Exact if !artist_fits => {
             problem(Kind::OddArtist, format!("by \"{}\"", result.artist_name))
         }
         TitleMatch::Exact => {}
-        // A title in another script is only the song when its artist fits too.
         TitleMatch::Unverified if artist_fits => problem(
             Kind::UnverifiedTitle,
             format!(
@@ -669,8 +578,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
     let japanese_lines = texts.iter().filter(|text| has_japanese(text)).count();
     let share = japanese_lines as f64 / lines.len().max(1) as f64;
     match song.expects_japanese() {
-        // Latin lyrics of a Japanese song are its romanization or its English
-        // version under the same name: the right song, not the one the user wants.
         Some(true) if share < 0.1 => problem(
             Kind::LatinLyrics,
             format!("{japanese_lines} of {} lines are Japanese", lines.len()),
@@ -682,7 +589,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
         _ => {}
     }
 
-    // A song is synced when its lines are many, in order, and run most of the way.
     let last_start = lines.iter().map(|line| line.start_ms).max().unwrap_or(0);
     if lines.len() < MIN_LINES {
         problem(Kind::NotSynced, format!("{} lines", lines.len()));
@@ -700,7 +606,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
         );
     }
 
-    // Romanization is only expected of a Japanese song, and only lrc.red has it.
     let (mut romanized_lines, mut dirty) = (0, 0);
     for line in lines {
         let original = line_original(line);
@@ -758,7 +663,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
     }
 }
 
-/// Character-pair overlap of two lyrics, 0 to 1.
 fn agreement(left: &str, right: &str) -> f64 {
     text_overlap(left, right)
 }
@@ -769,10 +673,7 @@ struct Row {
     lrc_red: Outcome,
     unison: Outcome,
     lrclib: Outcome,
-    /// What the app shows, chosen between the providers as `fetch_lyrics` does.
     app: Outcome,
-    /// How much the providers' lyrics overlap, the least of any two that answered
-    /// in the same script.
     agreement: Option<f64>,
 }
 
@@ -781,8 +682,6 @@ impl Row {
         &self.app
     }
 
-    /// lrc.red; or, when lrc.red has nothing or its artist credit does not name the
-    /// playing one, Unison's or LRCLIB's lyrics, chosen as `fetch_lyrics` does.
     fn choose(query: &Query, lrc_red: &Outcome, unison: &Outcome, lrclib: &Outcome) -> Outcome {
         let raw = |outcome: &Outcome| match outcome {
             Outcome::Found(found) => Some((*found.raw).clone()),
@@ -800,15 +699,10 @@ impl Row {
         match lrc_red {
             Outcome::Miss => match (chosen, unison, lrclib) {
                 (Outcome::Found(_), ..) => chosen.clone(),
-                // A failure of one is shown when the other has nothing.
                 (_, Outcome::Error(_), _) => unison.clone(),
                 _ => lrclib.clone(),
             },
-            // The fuzzer always knows the length; a player may not, and then
-            // production asks the alternatives, the conservative path.
             Outcome::Found(red) if !confirms_song(&red.raw, title, artist) => {
-                // Production asks LRCLIB first: when it confirms the song and
-                // the words match, lrc.red's result is shown without Unison.
                 if lrclib_confirms(
                     &red.raw,
                     &Ok::<_, String>(lrclib_raw.clone()),
@@ -843,9 +737,6 @@ async fn lookup(
     provider: &str,
     attempt: impl Fn() -> std::pin::Pin<Box<dyn Future<Output = Lookup> + Send>>,
 ) -> Outcome {
-    // The fuzzer asks far more often than the app, so a rate limit ("429") is
-    // waited out; any other failure gets one retry, to tell a flaky service from
-    // a systematic failure.
     let mut result = attempt().await;
     for round in 1..=4 {
         let Err(error) = &result else { break };
@@ -862,15 +753,12 @@ async fn lookup(
     }
 }
 
-/// LRCLIB limits how fast it is asked, and a lookup there makes several requests.
 static LRCLIB_SLOTS: Semaphore = Semaphore::const_new(3);
-/// Unison is a small community service, so it is asked gently too.
 static UNISON_SLOTS: Semaphore = Semaphore::const_new(4);
 
 async fn run_query(client: &'static reqwest::Client, mut song: Song, query: Query) -> Row {
     let (title, artist, duration_ms) =
         (query.title.clone(), query.artist.clone(), query.duration_ms);
-    // The lyrics are judged against the length the player reported.
     match query.mutation {
         Mutation::TvSizeTitle => song.edited = true,
         Mutation::LongerBy1s
@@ -925,8 +813,6 @@ async fn run_query(client: &'static reqwest::Client, mut song: Song, query: Quer
         app,
         agreement: None,
     };
-    // Two providers with the same song in the same script (one may have only the
-    // romaji) have the same words; if not, one of them is another song.
     let japanese = |found: &Found| found.japanese_lines * 10 >= found.lines;
     let mut disagreeing = [false; 3];
     let mut least: Option<f64> = None;
@@ -968,8 +854,6 @@ fn env_number(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-// ---- Report ----
-
 #[derive(Default, Clone, Copy)]
 struct Tally {
     total: usize,
@@ -979,7 +863,6 @@ struct Tally {
     error: usize,
     synced: usize,
     word_timed: usize,
-    /// Japanese songs that were found, and those fully romanized.
     japanese: usize,
     romanized: usize,
 }
@@ -1101,7 +984,6 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
             .len()
     );
 
-    // Coverage by category, from the queries as the catalog names the song.
     let _ = writeln!(out, "## Coverage (catalog spellings)\n");
     let _ = writeln!(
         out,
@@ -1140,7 +1022,6 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
         );
     }
 
-    // Quirks: the answer must not change from the catalog spelling's.
     let _ = writeln!(
         out,
         "\n## Player quirks (answer must match the plain query)\n"
@@ -1169,7 +1050,6 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
                 divergences.push((row, format!("wrong song: {}", describe(row.app()))));
             }
             (Outcome::Found(a), Outcome::Found(b)) => {
-                // The TV size and the length quirks may legitimately differ in length.
                 let same_text = !a.text.is_empty()
                     && agreement(&a.text, &b.text) >= MIN_AGREEMENT
                     && (a.japanese_lines * 10 >= a.lines) == (b.japanese_lines * 10 >= b.lines);
@@ -1199,7 +1079,6 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
         }
     }
     for (mutation, [n, same, lost, other, wrong]) in &quirks {
-        // `same` also counts the cases where nothing was found either way.
         let _ = writeln!(
             out,
             "| {mutation:?} | {n} | {same} | {lost} | {other} | {wrong} |"
@@ -1417,8 +1296,6 @@ async fn live_fuzz() {
     }
 }
 
-/// Looks one song up and prints what each provider's search finds and what the
-/// app would pick: `LYRICS_PROBE='Title|Artist|256000' bun run probe:lyrics`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "queries lrc.red, Unison and LRCLIB for one song; run with `bun run probe:lyrics`"]
 async fn probe() {
@@ -1745,12 +1622,9 @@ mod offline {
         let lrclib = Outcome::Found(Box::new(analyze(&song, &lrclib)));
         let lrc_red = Outcome::Found(Box::new(analyze(&song, &red)));
 
-        // LRCLIB confirms the song with the same words: lrc.red is shown.
         let chosen = Row::choose(&query, &lrc_red, &unison, &lrclib);
         assert!(matches!(&chosen, Outcome::Found(found) if found.track == "Lemon"));
 
-        // Without LRCLIB's confirmation, the old selection still applies: a
-        // line-timed result yields to the word-timed alternative.
         let mut line_timed = red;
         line_timed.word_timed = false;
         let lrc_red = Outcome::Found(Box::new(analyze(&song, &line_timed)));

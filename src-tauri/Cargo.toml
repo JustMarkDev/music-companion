@@ -16,9 +16,6 @@ tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-# `macos-private-api` backs `macOSPrivateApi` in tauri.macos.conf.json, which the
-# transparent overlay and the Liquid Glass backdrop depend on. It compiles to
-# nothing on Windows.
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
@@ -41,13 +38,10 @@ windows = { version = "0.101", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# MediaRemote is entitlement-gated since macOS 15.4, so now-playing data comes from
-# the vendored adapter running under system Perl. See `src/media_macos.rs`.
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = ["NSResponder", "NSWindow"] }
 tauri-plugin-liquid-glass = "0.1.6"
 
 [dev-dependencies]
 proptest = "1.12.0"
-# The live lyrics fuzzer (`lyrics/live.rs`) runs its lookups on a multi-thread runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

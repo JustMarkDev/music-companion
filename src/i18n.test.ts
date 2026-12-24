@@ -39,7 +39,6 @@ describe("the Italian interface", () => {
   const sources = Object.entries(files)
     .filter(([file]) => !file.endsWith(".test.ts") && file !== "./i18n.ts")
     .map(([, source]) => source);
-  // Every text the code asks `t` for with a plain string.
   const asked = new Set(
     sources.flatMap((source) =>
       [...source.matchAll(/\bt\(\s*(["`])((?:\\.|(?!\1)[^\\])*)\1/g)].map((match) => match[2]),

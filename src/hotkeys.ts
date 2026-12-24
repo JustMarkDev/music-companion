@@ -2,7 +2,6 @@ import { PLATFORM, type Platform } from "./settings";
 
 type KeyboardShortcut = Pick<KeyboardEvent, "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "code">;
 
-/** Modifier order matches the accelerator grammar the global-shortcut plugin parses. */
 export function keyboardEventToAccelerator(event: KeyboardShortcut) {
   const parts: string[] = [];
   if (event.ctrlKey) parts.push("Ctrl");
@@ -13,7 +12,6 @@ export function keyboardEventToAccelerator(event: KeyboardShortcut) {
   return parts.join("+");
 }
 
-/** Modifier glyphs, with Command first as in the user-facing shortcut labels. */
 const MACOS_SYMBOLS: Record<string, string> = {
   Ctrl: "⌃",
   Alt: "⌥",

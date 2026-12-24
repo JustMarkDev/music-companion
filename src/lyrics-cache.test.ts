@@ -351,12 +351,10 @@ describe("clearForNewVersion", () => {
     expect(await cache.get(song(2))).toBeUndefined();
     expect(storage.getItem(CACHE_APP_VERSION_STORAGE_KEY)).toBe("2.6.0");
 
-    // The same version keeps what it has cached.
     await put(cache, variant(180_000), lyrics("New answer"));
     expect(await clearForNewVersion(cache, "2.6.0", storage)).toBe(false);
     expect(text(await cache.get(variant(180_000)))).toBe("New answer");
 
-    // The next one starts over.
     expect(await clearForNewVersion(cache, "2.6.1", storage)).toBe(true);
     expect(await cache.get(variant(180_000))).toBeUndefined();
   });

@@ -1,9 +1,3 @@
-//! Lyrics lookup. lrc.red is the main provider: Apple Music lyrics, many with
-//! word timing, a transliteration and a translation, served as TTML. When lrc.red
-//! has nothing, or lists the song under a credit that does not confirm it, LRCLIB
-//! is asked first (it can confirm an unverified credit) and Unison (the Better
-//! Lyrics community's word-timed lyrics) for the lyrics of the same recording.
-
 use crate::LATEST_LYRICS_REQUEST;
 use crate::ttml::{self, Line, LineText, Lyrics, Segment};
 use reqwest::Url;
@@ -19,38 +13,27 @@ pub struct LyricsResult {
     artist_name: String,
     album_name: String,
     duration: Option<u64>,
-    /// True when some line times its individual words.
     word_timed: bool,
-    /// The service the lyrics came from, named in a feedback report.
     source: &'static str,
     lines: Vec<Line>,
 }
 
-/// What lrc.red says a recording is, used to rank its hits against the song
-/// that is playing.
 #[derive(Debug, Clone)]
 struct Candidate {
     track_name: Option<String>,
     artist_name: Option<String>,
     album_name: Option<String>,
-    /// Seconds.
     duration: Option<f64>,
 }
 
 static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
-/// Total time a lookup gets for all the requests it makes (not each one), so a
-/// stalled service ends in an error that is retried later instead of hanging.
-/// A song lrc.red lacks walks through up to a dozen fallback queries one after
-/// another, and an error there never reaches LRCLIB, so lrc.red gets more time.
 const LRC_RED_TIMEOUT: Duration = Duration::from_secs(12);
 const LRCLIB_TIMEOUT: Duration = Duration::from_secs(6);
 const UNISON_TIMEOUT: Duration = Duration::from_secs(8);
 
 type Lookup = Result<Option<LyricsResult>, String>;
 
-/// Gives `lookup` at most `deadline`; running out of time is an error, so the
-/// lookup is retried later instead of being cached as a miss.
 async fn within_deadline(
     provider: &str,
     deadline: Duration,
@@ -61,10 +44,6 @@ async fn within_deadline(
         .unwrap_or_else(|_| Err(provider_error(provider, "timed out")))
 }
 
-/// Tries ranked candidates in order and returns the first one that yields
-/// lyrics. A candidate whose request fails does not stop the search; its
-/// error is returned only when no candidate yields lyrics, so a transient
-/// failure is retried instead of cached as a miss.
 async fn first_found<K: Clone, T, Fetch: Future<Output = Result<Option<T>, String>>>(
     candidates: Vec<(Candidate, K)>,
     mut fetch: impl FnMut(K) -> Fetch,
@@ -80,8 +59,6 @@ async fn first_found<K: Clone, T, Fetch: Future<Output = Result<Option<T>, Strin
     failure.map_or(Ok(None), Err)
 }
 
-/// Looks the song up on lrc.red, then on LRCLIB when lrc.red has nothing. The
-/// lookup is dropped (cancelled) as soon as a newer request supersedes it.
 pub async fn fetch_lyrics(
     title: &str,
     artist: &str,
@@ -111,17 +88,10 @@ pub async fn fetch_lyrics(
             )
         };
         match found {
-            // Only a clean miss moves on: an error is retried against lrc.red.
             Ok(None) => {
                 let (unison, lrclib) = tokio::join!(unison(), lrclib());
                 pick_alternative(unison, lrclib, title, artist)
             }
-            // lrc.red lists the song under an artist that cannot be told from the
-            // playing one (another script, another band's cover of a title).
-            // Unison and LRCLIB list artists the way players do, so they are asked
-            // too, and theirs are shown when they are other lyrics than lrc.red's.
-            // LRCLIB is awaited first: when it confirms the playing song and has
-            // the same words, lrc.red's result needs no further check.
             Ok(Some(lyrics)) if !confirms_song(&lyrics, title, artist) => {
                 let mut unison_result = None;
                 let mut unison = std::pin::pin!(unison());
@@ -171,10 +141,6 @@ pub async fn fetch_lyrics(
     }
 }
 
-/// True when the lyrics' own title and artist credit are the playing song's, as
-/// it is named or as a channel put it into one title ("Artist - Song"), so it is
-/// known to be that song and not one that only has its length, or its title and
-/// another artist, or its artist and a title in another script.
 fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
     let candidate = Candidate {
         track_name: Some(lyrics.track_name.clone()),
@@ -206,10 +172,6 @@ fn confirms_song(lyrics: &LyricsResult, title: &str, artist: &str) -> bool {
     })
 }
 
-/// True when LRCLIB independently confirms the playing song and its lyrics are
-/// the same words as lrc.red's word-timed result. Its artist credit is compared
-/// directly, so this does not trust one that cannot be verified, and the shared
-/// length keeps the result to a recording of the playing length.
 fn lrclib_confirms(
     red: &LyricsResult,
     lrclib: &Lookup,
@@ -227,7 +189,6 @@ fn lrclib_confirms(
         && same_recording_length(other, duration_ms)
 }
 
-/// The text of the lyrics as the singer says it, for comparing two providers'.
 fn lyrics_text(lyrics: &LyricsResult) -> String {
     lyrics
         .lines
@@ -243,7 +204,6 @@ fn lyrics_text(lyrics: &LyricsResult) -> String {
         .join("\n")
 }
 
-/// How much of two lyrics' character pairs they share, 0 to 1.
 fn text_overlap(left: &str, right: &str) -> f64 {
     fn pairs(text: &str) -> HashSet<(char, char)> {
         let chars = normalize(text).chars().collect::<Vec<_>>();
@@ -257,20 +217,14 @@ fn text_overlap(left: &str, right: &str) -> f64 {
     left.intersection(&right).count() as f64 / union as f64
 }
 
-/// Below this, two lyrics in the same script are not of the same song.
 const SAME_SONG_OVERLAP: f64 = 0.25;
 
-/// The provider whose lyrics are shown when lrc.red has none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Alternative {
     Unison,
     Lrclib,
 }
 
-/// Unison's lyrics, which are word-timed, unless LRCLIB's differ from them and
-/// are known to be the playing song's: Unison is fuzzy and crowdsourced, and holds
-/// transliterations and translations next to the lyrics ("Unravel" in Hangul),
-/// where LRCLIB lists exactly the playing title and artist.
 fn better_alternative(
     unison: Option<&LyricsResult>,
     lrclib: Option<&LyricsResult>,
@@ -289,9 +243,6 @@ fn better_alternative(
     }
 }
 
-/// What lrc.red's miss comes to when Unison and LRCLIB have been asked. A failure
-/// of one is kept only when the other has nothing, so the lookup is retried later
-/// instead of cached as a miss.
 fn pick_alternative(unison: Lookup, lrclib: Lookup, title: &str, artist: &str) -> Lookup {
     let (found_unison, found_lrclib) = (
         unison.as_ref().ok().cloned().flatten(),
@@ -304,29 +255,16 @@ fn pick_alternative(unison: Lookup, lrclib: Lookup, title: &str, artist: &str) -
     }
 }
 
-/// True when two providers' lyrics cannot be the same song's: they are written
-/// in different scripts, or share too few of their words. Lyrics in another
-/// script cannot be the same words: a Japanese song is not the "1% Battery
-/// Girl" that is in English.
 fn lyrics_differ(left: &LyricsResult, right: &LyricsResult) -> bool {
     let (left, right) = (lyrics_text(left), lyrics_text(right));
     has_non_latin_letters(&left) != has_non_latin_letters(&right)
         || text_overlap(&left, &right) < SAME_SONG_OVERLAP
 }
 
-/// Whether LRCLIB's lyrics are to be shown where lrc.red's credit does not
-/// confirm the playing song. When LRCLIB has the song under the playing artist
-/// and title, lrc.red's is another song of that length unless its words are the
-/// same.
 fn lrclib_beats(lrc_red: &LyricsResult, lrclib: &LyricsResult, title: &str, artist: &str) -> bool {
     confirms_song(lrclib, title, artist) && lyrics_differ(lrc_red, lrclib)
 }
 
-/// Whether Unison's lyrics are to be shown where lrc.red's credit does not
-/// confirm the playing song. Unison's hit already matched the title and length;
-/// it must also credit the playing artist (Unison titles singles by their album's
-/// name, so its title may carry a word the playing one lacks) and not be the same
-/// words as lrc.red's.
 fn unison_beats(lrc_red: &LyricsResult, unison: &LyricsResult, artist: &str) -> bool {
     let candidate = Candidate {
         track_name: Some(unison.track_name.clone()),
@@ -347,8 +285,6 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
                     env!("CARGO_PKG_VERSION"),
                     " (https://github.com/JustMarkDev/Music-Companion)"
                 ))
-                // Use Windows' TLS stack and certificate store, matching
-                // the trust configuration used by the browser.
                 .connect_timeout(std::time::Duration::from_secs(8))
                 .timeout(std::time::Duration::from_secs(20))
                 .build()
@@ -358,9 +294,6 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
-/// The base letter of an accented Latin letter, so a title typed with accents
-/// ("Più", "Felicità") equals the same one without or with the accent written as
-/// a letter plus a combining mark, as macOS files have it.
 fn unaccented(char: char) -> char {
     match char {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
@@ -382,12 +315,7 @@ fn unaccented(char: char) -> char {
     }
 }
 
-/// The kana a plain kana and a combining (semi-)voiced mark make together: か
-/// and U+3099 is が, は and U+309A is ぱ. macOS spells file names this way, and
-/// the mark is not a letter, so it would otherwise vanish and leave か.
 fn composed_kana(plain: char, mark: char) -> Option<char> {
-    // The hiragana that have a voiced form right after them (か→が), and the は
-    // row, which has a semi-voiced one after that (は→ば→ぱ).
     const VOICEABLE: [u32; 20] = [
         0x304B, 0x304D, 0x304F, 0x3051, 0x3053, 0x3055, 0x3057, 0x3059, 0x305B, 0x305D, 0x305F,
         0x3061, 0x3064, 0x3066, 0x3068, 0x306F, 0x3072, 0x3075, 0x3078, 0x307B,
@@ -405,10 +333,6 @@ fn composed_kana(plain: char, mark: char) -> Option<char> {
     char::from_u32(if katakana { composed + 0x60 } else { composed })
 }
 
-/// A tag as the providers write it: kana and their combining (semi-)voiced marks
-/// as the one kana they make (a player on macOS may report a title the decomposed
-/// way), and full-width Latin letters, digits and punctuation as plain ASCII,
-/// as Japanese tag editors type them. Neither provider matches the other forms.
 fn clean_tag(value: &str) -> String {
     compose_kana(
         &value
@@ -424,8 +348,6 @@ fn clean_tag(value: &str) -> String {
     )
 }
 
-/// A player's artist without the " - Topic" of the channel YouTube Music files
-/// an artist's songs under.
 fn clean_artist(value: &str) -> String {
     let artist = clean_tag(value);
     artist
@@ -433,7 +355,6 @@ fn clean_artist(value: &str) -> String {
         .map_or(artist.clone(), |name| name.trim().to_string())
 }
 
-/// The kana of `value` with each combining (semi-)voiced mark joined to its kana.
 fn compose_kana(value: &str) -> String {
     let mut composed = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -484,8 +405,6 @@ fn canonical_title(value: &str, normalized_artist: &str) -> String {
         .to_string()
 }
 
-/// True when two normalized titles have the same words in another order, as
-/// "Song (Edit) (feat. X)" and "Song (feat. X) [Edit]" do.
 fn same_words(left: &str, right: &str) -> bool {
     fn sorted(value: &str) -> Vec<&str> {
         let mut words = value.split_whitespace().collect::<Vec<_>>();
@@ -505,7 +424,6 @@ fn score(value: Option<&str>, expected: &str) -> u8 {
     };
 
     let value = normalize(value);
-    // Text that is all punctuation normalizes to "", which every string contains.
     if value.is_empty() {
         return 0;
     }
@@ -521,9 +439,6 @@ fn score(value: Option<&str>, expected: &str) -> u8 {
     }
 }
 
-/// True when `value` is `expected` with a word or two added in the middle: a
-/// long enough title is not another song for it ("1% Low Battery Girl" is how
-/// lrc.red files "1% Battery Girl").
 fn has_words_in_order(value: &str, expected: &str) -> bool {
     let wanted = expected.split_whitespace().collect::<Vec<_>>();
     let mut words = value.split_whitespace();
@@ -545,9 +460,6 @@ fn duration_difference_ms(candidate_seconds: Option<f64>, expected_ms: Option<u6
     candidate_ms.abs_diff(expected_ms)
 }
 
-/// How far a hit may be from the playing length when only its artist vouches
-/// for it, the title being written in another script. A title that says nothing
-/// needs a closer length than one that matches.
 const CROSS_SCRIPT_TOLERANCE_MS: u64 = 300;
 
 fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) -> bool {
@@ -557,15 +469,8 @@ fn duration_matches(candidate_seconds: Option<f64>, expected_ms: Option<u64>) ->
         || duration_difference_ms(candidate_seconds, expected_ms) <= DURATION_TOLERANCE_MS
 }
 
-/// How far a hit's rounded length may be from the playing one for LRCLIB to
-/// confirm an lrc.red result: a cover has the same title, not the same
-/// recording. The hit's length is rounded to whole seconds, up to 500 ms off,
-/// so a second leaves room for that rounding.
 const LRCLIB_CONFIRM_TOLERANCE_MS: u64 = 1_000;
 
-/// True when the hit is the playing recording by its length. Both lengths must
-/// be known: a cover is another recording, and a title repeated by another
-/// artist says nothing about which recording it is.
 fn same_recording_length(lyrics: &LyricsResult, duration_ms: Option<u64>) -> bool {
     match (lyrics.duration, duration_ms) {
         (Some(seconds), Some(playing_ms)) => {
@@ -575,7 +480,6 @@ fn same_recording_length(lyrics: &LyricsResult, duration_ms: Option<u64>) -> boo
     }
 }
 
-/// The title without its trailing "(feat. X)" credit, or `None` when it has none.
 fn without_feature_credit(title: &str) -> Option<String> {
     strip_trailing_label(title, |label| {
         matches!(
@@ -585,10 +489,6 @@ fn without_feature_credit(title: &str) -> Option<String> {
     })
 }
 
-/// How well a candidate's track name alone matches the playing title, 0-4.
-/// Unlike the title score in `metadata_scores`, an album with that name does
-/// not count. A track that credits a guest ("1% Low Battery Girl (feat.
-/// ChiliChill)") is the song a player names without the credit.
 fn track_title_score(candidate: &Candidate, normalized_title: &str, normalized_artist: &str) -> u8 {
     let score_of = |title: &str| {
         score(
@@ -607,8 +507,6 @@ fn track_title_score(candidate: &Candidate, normalized_title: &str, normalized_a
         .unwrap_or_default()
 }
 
-/// The name a single is released under: "1% Battery Girl - Single" is the
-/// single "1% Battery Girl".
 fn single_name(album: &str) -> Option<&str> {
     const SUFFIX: &str = " - single";
     let album = album.trim_end();
@@ -619,7 +517,6 @@ fn single_name(album: &str) -> Option<&str> {
         .map(|_| name.trim_end())
 }
 
-/// A normalized title without its feature credit: "song feat x" is "song".
 fn without_credit(normalized_title: &str) -> String {
     let words = normalized_title.split_whitespace().collect::<Vec<_>>();
     let end = words
@@ -630,19 +527,6 @@ fn without_credit(normalized_title: &str) -> String {
     words[..end].join(" ")
 }
 
-/// 2 when the hit is the song's own track on a single named like it, else 0.
-/// lrc.red files "1% Battery Girl (feat. ChiliChill)" as "1% Low Battery Girl
-/// (feat. ChiliChill)" on the single "1% Battery Girl", so the track name alone
-/// does not match.
-///
-/// A single holds other recordings too, each timed differently, so the track
-/// must be the song and nothing else: its name holds the single's words, no
-/// qualifier of its own ("(Instrumental)",
-/// "- Remix", "(Live)"), and a feature credit when the playing title has one,
-/// or the version without the feature would pass. The names are compared without
-/// feature credits, which a player and a single's name write differently. Only a
-/// single counts: every track of an album named like the song would tie with it.
-/// The score stays below an exact track name's.
 fn single_title_score(candidate: &Candidate, normalized_title: &str) -> u8 {
     let (Some(track), Some(single)) = (
         candidate.track_name.as_deref(),
@@ -654,10 +538,6 @@ fn single_title_score(candidate: &Candidate, normalized_title: &str) -> u8 {
     let normalized_track = normalize(track);
     let has_credit = |normalized: &str| without_credit(normalized) != normalized;
     let bare_track = base_title(track).unwrap_or_else(|| track.to_string());
-    // Every word of the single's name is in the track's: "1% Low Battery Girl"
-    // is the song "1% Battery Girl", a B-side with a title of its own is not.
-    // The single's name keeps its release labels ("(Remastered)"), so the words
-    // are looked for in the whole track name, not in the one without labels.
     let names_the_song = single.split_whitespace().all(|word| {
         normalized_track
             .split_whitespace()
@@ -671,15 +551,11 @@ fn single_title_score(candidate: &Candidate, normalized_title: &str) -> u8 {
     if is_the_song { 2 } else { 0 }
 }
 
-/// How well a candidate's title and artist match what is playing, each 0-4.
 fn metadata_scores(
     candidate: &Candidate,
     normalized_title: &str,
     normalized_artist: &str,
 ) -> (u8, u8) {
-    // The album only vouches for the title when the hit has no track name:
-    // every track of an album named like the playing song (AC/DC's "Back In
-    // Black") would otherwise tie with the song itself.
     let title_score = match candidate
         .track_name
         .as_deref()
@@ -689,11 +565,6 @@ fn metadata_scores(
             .max(single_title_score(candidate, normalized_title)),
         None => score(candidate.album_name.as_deref(), normalized_title),
     };
-    // lrc.red credits some artists in another script ("Paolo Conte" is
-    // "帕羅康提"), and a player may credit one in another script than lrc.red
-    // ("米津玄師" for "Kenshi Yonezu"). That says nothing against the playing
-    // artist, but it only counts for a hit named exactly like the song: a title
-    // that merely contains it ("Lemon·柠檬气息" by 花僮 for "Lemon") is another song.
     let other_script = title_score == 4
         && !normalized_artist.is_empty()
         && candidate.artist_name.as_deref().is_some_and(|credit| {
@@ -704,8 +575,6 @@ fn metadata_scores(
     (title_score, artist_score)
 }
 
-/// How well the names a hit carries (its artist, and its title and album, where
-/// a "(feat. X)" may name the artist) match the playing artist, 0-4.
 fn named_artist_score(candidate: &Candidate, normalized_artist: &str) -> u8 {
     [
         score(candidate.artist_name.as_deref(), normalized_artist),
@@ -729,8 +598,6 @@ fn ranking_key(
 
     (
         std::cmp::Reverse(metadata_matches),
-        // The title decides before the artist: "Via con me" by "帕羅康提" is the
-        // song, "Via con me (Live)" by "Paolo Conte" another recording of it.
         std::cmp::Reverse((title_score, artist_score)),
         duration_difference_ms(candidate.duration, duration_ms),
     )
@@ -746,11 +613,6 @@ fn has_non_latin_letters(value: &str) -> bool {
         .any(|char| char.is_alphabetic() && !is_latin_letter(char))
 }
 
-/// True when exactly one of the two titles is written in a non-Latin script,
-/// so a differing spelling says nothing about whether they are the same song.
-/// A hit without a title tells nothing about its script. Credits and release
-/// labels do not count: "As the sugar cube floats (feat. 阿兰·达瓦卓玛)" is a
-/// Latin title, not "1% Battery Girl" written in Chinese.
 fn titles_differ_in_script(candidate_title: Option<&str>, playing_title: &str) -> bool {
     fn base(title: &str) -> String {
         base_title(title).unwrap_or_else(|| title.to_string())
@@ -758,8 +620,6 @@ fn titles_differ_in_script(candidate_title: Option<&str>, playing_title: &str) -
     fn non_latin(title: &str) -> bool {
         has_non_latin_letters(&base(title))
     }
-    // A title in both scripts ("Winner and Loser / 勝者と敗者") is its own song,
-    // not the playing one written in another script.
     fn mixed(title: &str) -> bool {
         let base = base(title);
         has_non_latin_letters(&base) && base.chars().any(is_latin_letter)
@@ -768,10 +628,6 @@ fn titles_differ_in_script(candidate_title: Option<&str>, playing_title: &str) -
         .is_some_and(|title| !mixed(title) && non_latin(title) != non_latin(playing_title))
 }
 
-/// True when a hit plausibly is the playing song: its title matches, or the
-/// artist does and the titles are written in different scripts. The second case
-/// needs `anchored`, a length that tells the hit apart from the artist's other
-/// songs; without one, any song of the artist in another script would pass.
 fn is_same_song(
     candidate: &Candidate,
     title: &str,
@@ -782,11 +638,6 @@ fn is_same_song(
 ) -> bool {
     let (title_score, artist_score) =
         metadata_scores(candidate, normalized_title, normalized_artist);
-    // A title that only contains the playing one ("Lemon·柠檬气息" for "Lemon") is
-    // another song unless its artist vouches for it. One named exactly like it is
-    // the song unless it is credited to another artist in the same script, since
-    // artists are credited in other scripts. A shortened edit has no such leeway
-    // (`loose_title` false): its full version is named like it, or it is not it.
     (title_score == 4 && !artist_conflicts(candidate, normalized_artist))
         || (loose_title && title_score > 0 && artist_score > 0)
         || (anchored
@@ -794,8 +645,6 @@ fn is_same_song(
             && titles_differ_in_script(candidate.track_name.as_deref(), title))
 }
 
-/// How an artist's name is written: only in Latin letters, with none, or both
-/// ("Official髭男dism").
 #[derive(PartialEq)]
 enum Script {
     Latin,
@@ -814,10 +663,6 @@ fn script_of(name: &str) -> Script {
     }
 }
 
-/// True when the hit is credited to another artist than the playing one for
-/// certain: a different name in the same script. A name in another script ("米津玄師"
-/// for "Kenshi Yonezu", "イーグルス" for "Eagles") or one that mixes both proves
-/// nothing, since nothing here translates names.
 fn artist_conflicts(candidate: &Candidate, normalized_artist: &str) -> bool {
     let Some(credit) = candidate
         .artist_name
@@ -835,8 +680,6 @@ fn artist_conflicts(candidate: &Candidate, normalized_artist: &str) -> bool {
     let (credit_script, artist_script) = (script_of(credit), script_of(normalized_artist));
     match (credit_script, artist_script) {
         (Script::Latin, Script::Latin) | (Script::Other, Script::Other) => true,
-        // "Official髭男dism" is "Official HIGE DANdism" in Latin letters: the
-        // Latin words one name has must be in the other.
         (Script::Mixed, Script::Latin | Script::Mixed) | (Script::Latin, Script::Mixed) => {
             let (credit, artist) = (normalize(credit), normalized_artist);
             let words_of = |name: &str| latin_words(name);
@@ -849,8 +692,6 @@ fn artist_conflicts(candidate: &Candidate, normalized_artist: &str) -> bool {
     }
 }
 
-/// The runs of Latin letters of at least three in a name ("official" and "dism"
-/// in "official髭男dism").
 fn latin_words(name: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut run = String::new();
@@ -867,10 +708,6 @@ fn latin_words(name: &str) -> Vec<String> {
     words
 }
 
-/// True when the hit's own artist credit names the playing artist, as one of
-/// several or alone. Unlike the artist score, a name found inside the track
-/// title ("Perfume Genius" in "(feat. Perfume Genius)") or only contained in
-/// another name ("Perfume" in "Perfume Genius") does not count.
 fn credits_artist(candidate: &Candidate, normalized_artist: &str) -> bool {
     const SEPARATORS: [&str; 10] = [
         ",",
@@ -911,12 +748,6 @@ fn credits_artist(candidate: &Candidate, normalized_artist: &str) -> bool {
             || names(credit).iter().any(|name| wanted.contains(name)))
 }
 
-/// Keeps the hits that plausibly are the playing song, best first. Search
-/// results are fuzzy (remixes, covers, other artists), so a hit needs a
-/// matching length and a matching title. The same song can be credited to an
-/// artist written in another script, so the artist need not match; a title may
-/// differ only when it is written in another script and the length is known,
-/// never to pass off another song by the same artist.
 fn rank_matches<T>(
     mut hits: Vec<(Candidate, T)>,
     title: &str,
@@ -925,9 +756,6 @@ fn rank_matches<T>(
 ) -> Vec<(Candidate, T)> {
     let normalized_artist = normalize(artist);
     let normalized_title = canonical_title(title, &normalized_artist);
-    // A song listed under the playing title by the playing artist, whatever its
-    // length, is the song itself: another song of the artist in another script is
-    // not a transliteration of it, only a song of about the same length.
     let listed_by_title = hits.iter().any(|(candidate, _)| {
         (track_title_score(candidate, &normalized_title, &normalized_artist) == 4
             || single_title_score(candidate, &normalized_title) > 0)
@@ -959,15 +787,12 @@ fn rank_matches<T>(
     hits
 }
 
-/// Whether nothing but its script says a hit is by the playing artist: its credit
-/// shares no name with it ("Eagles" for "イーグルス").
 fn artist_unverified(candidate: &Candidate, normalized_artist: &str) -> bool {
     !normalized_artist.is_empty()
         && named_artist_score(candidate, normalized_artist) == 0
         && !credits_artist(candidate, normalized_artist)
 }
 
-/// How many single-letter edits turn one text into the other.
 fn edit_distance(left: &str, right: &str) -> usize {
     let right = right.chars().collect::<Vec<_>>();
     let mut row = (0..=right.len()).collect::<Vec<_>>();
@@ -985,11 +810,6 @@ fn edit_distance(left: &str, right: &str) -> usize {
     row[right.len()]
 }
 
-/// Removes the hits whose artist cannot be verified when they are credited to
-/// several unrelated artists: a title and a length that unrelated artists share
-/// do not say which of them is the playing song ("Albachiara" by "Vasco Rossi"
-/// and by "Mauro Martins" for "ヴァスコ・ロッシ"). A credit that most of those
-/// hits agree on, misspellings and "The" aside, is the song's: it is kept alone.
 fn drop_ambiguous<T>(
     hits: &mut Vec<T>,
     candidate: impl Fn(&T) -> &Candidate,
@@ -1001,7 +821,6 @@ fn drop_ambiguous<T>(
             .map(str::to_string)
             .unwrap_or(name)
     };
-    // Credits that are one name spelled two ways, grouped with how many hits hold them.
     let mut groups: Vec<(String, usize)> = Vec::new();
     for hit in hits
         .iter()
@@ -1030,20 +849,12 @@ fn drop_ambiguous<T>(
     });
 }
 
-/// Like `rank_matches` for an edit of a song (a TV size or short version): the
-/// recording lrc.red has is the full one, so it may be any length from the
-/// edit's up, the closest first.
-///
-/// A length that only has to be at least the edit's cannot tell the song from
-/// the artist's others, so a title in another script is taken only from the
-/// first hit, the one lrc.red itself ranks highest. `hits` come in that order.
 fn rank_edit_matches<T>(
     hits: Vec<(Candidate, T)>,
     title: &str,
     artist: &str,
     edit_ms: u64,
 ) -> Vec<(Candidate, T)> {
-    // Room for the rounding of durations; a recording shorter than the edit is not its full version.
     const LENGTH_TOLERANCE_MS: u64 = 1_000;
     let normalized_artist = normalize(artist);
     let normalized_title = canonical_title(title, &normalized_artist);
@@ -1055,7 +866,6 @@ fn rank_edit_matches<T>(
                 .duration
                 .filter(|seconds| seconds.is_finite())
                 .is_some_and(|seconds| (seconds * 1_000.0) as u64 + LENGTH_TOLERANCE_MS >= edit_ms)
-                // The edit's length cannot confirm the song, so its artist must.
                 && !artist_unverified(candidate, &normalized_artist)
                 && is_same_song(
                     candidate,
@@ -1079,8 +889,6 @@ fn rank_edit_matches<T>(
     hits
 }
 
-/// The title without a trailing marker of a shortened edit ("(TV Size)",
-/// "<TV. Size Version>", "- Short Ver."), or `None` when it has none.
 fn strip_edit_marker(title: &str) -> Option<String> {
     strip_trailing_label(title, |label| {
         let label = normalize(label);
@@ -1102,8 +910,6 @@ fn strip_edit_marker(title: &str) -> Option<String> {
     })
 }
 
-/// The title without a trailing group or dash label that `is_label` accepts
-/// ("Song (TV Size)", "Song - Short Ver."), or `None` when it has none.
 fn strip_trailing_label(title: &str, is_label: impl Fn(&str) -> bool) -> Option<String> {
     let title = title.trim_end();
     let grouped = title
@@ -1117,7 +923,6 @@ fn strip_trailing_label(title: &str, is_label: impl Fn(&str) -> bool) -> Option<
         })
         .filter(|open| is_label(&title[open + 1..title.len() - 1]))
         .map(|open| title[..open].trim_end());
-    // The rightmost dash, so a dash inside the title is kept whatever kind it is.
     let dashed = [" - ", " \u{2013} ", " \u{2014} "]
         .iter()
         .filter_map(|dash| title.rsplit_once(dash))
@@ -1130,14 +935,9 @@ fn strip_trailing_label(title: &str, is_label: impl Fn(&str) -> bool) -> Option<
         .map(str::to_string)
 }
 
-/// True for the trailing labels that name the same recording, remastered or
-/// credited differently by the player and by lrc.red: "(feat. X)", "(2011
-/// Remaster)", "- Mono Version", "[Deluxe]".
 fn is_release_label(label: &str) -> bool {
     let label = normalize(label);
     let mut words = label.split_whitespace();
-    // "(Official Video)", "[Lyric Video]": how a video site names a song, which
-    // is not part of its title.
     if !label.is_empty()
         && label.split_whitespace().all(|word| {
             matches!(
@@ -1179,9 +979,6 @@ fn is_release_label(label: &str) -> bool {
             .any(|marker| label == *marker)
 }
 
-/// The title without its release labels and a trailing "ft. X" credit, or
-/// `None` when there is nothing to strip. lrc.red lists "Hotel California (2013
-/// Remaster)" where a player says "Hotel California - Remastered 2011".
 fn base_title(title: &str) -> Option<String> {
     let mut base = title.trim().to_string();
     loop {
@@ -1201,12 +998,8 @@ fn base_title(title: &str) -> Option<String> {
     (base != title.trim()).then_some(base)
 }
 
-/// "Artist - Song" as a title, the way a video channel that is not the artist
-/// names it, and the same pair the other way round: the (title, artist) forms
-/// to ask for when the title as it is finds nothing.
 fn dash_title_queries(title: &str) -> Vec<(String, String)> {
     const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
-    // The leftmost dash: an artist's name rarely has one, a song's title may.
     let Some((first, second)) = DASHES
         .iter()
         .filter_map(|dash| title.split_once(dash))
@@ -1228,13 +1021,10 @@ fn provider_error(provider: &str, error: impl std::fmt::Display) -> String {
     format!("{provider}: {error}")
 }
 
-/// `base` with `params` as its query string, every value escaped.
 fn request_url(provider: &str, base: &str, params: &[(&str, &str)]) -> Result<Url, String> {
     Url::parse_with_params(base, params).map_err(|error| provider_error(provider, error))
 }
 
-/// `https://lrc.red/s/<segments>`, each segment escaped so an odd ISRC from the
-/// service cannot reach another path.
 fn lrc_red_song_url(provider: &str, segments: &[&str]) -> Result<Url, String> {
     let mut url =
         Url::parse("https://lrc.red/s/").map_err(|error| provider_error(provider, error))?;
@@ -1273,9 +1063,6 @@ struct LrcRedHit {
     duration: Option<f64>,
 }
 
-/// Players often join collaborators into one artist ("Gorillaz & Del the
-/// Funky Homosapien") that lrc.red cannot match, so a miss is retried with the
-/// primary artist alone.
 async fn fetch_lrc_red(
     client: &reqwest::Client,
     title: &str,
@@ -1295,7 +1082,6 @@ async fn fetch_lrc_red(
         }
         found = search_lrc_red(client, &alternate_title, &alternate_artist, duration_ms).await;
     }
-    // A TV size or short version is not on lrc.red, but its full version is.
     if matches!(found, Ok(None))
         && let (Some(stripped), Some(edit_ms)) = (strip_edit_marker(title), duration_ms)
     {
@@ -1304,11 +1090,6 @@ async fn fetch_lrc_red(
     found
 }
 
-/// What to ask for when the song as the player names it finds nothing: the
-/// title without its release labels, and a title that holds the artist (a
-/// channel that is not the artist uploads "Artist - Song") split into the two.
-/// A split needs the length, which keeps a title with a dash from passing for
-/// another song of that name.
 fn fallback_queries(title: &str, artist: &str, duration_ms: Option<u64>) -> Vec<(String, String)> {
     let mut queries = Vec::new();
     if let Some(base) = base_title(title) {
@@ -1320,9 +1101,6 @@ fn fallback_queries(title: &str, artist: &str, duration_ms: Option<u64>) -> Vec<
     queries
 }
 
-/// The first credited artist of a joined artist string, or `None` when it
-/// names a single artist. Separators need surrounding spaces, so names such
-/// as "Simon&Garfunkel" are left whole.
 fn primary_artist(artist: &str) -> Option<&str> {
     const SEPARATORS: [&str; 10] = [
         " (",
@@ -1345,8 +1123,6 @@ fn primary_artist(artist: &str) -> Option<&str> {
     (!primary.is_empty()).then_some(primary)
 }
 
-/// One `/match.json` query: the hits for a title and artist, with the
-/// duration weighed in when given.
 async fn lrc_red_hits(
     client: &reqwest::Client,
     title: &str,
@@ -1377,7 +1153,6 @@ async fn lrc_red_hits(
     Ok(matches.hits)
 }
 
-/// Hits of both queries without repeats, those of the title query first.
 fn merge_lrc_red_hits(by_title: Vec<LrcRedHit>, by_duration: Vec<LrcRedHit>) -> Vec<LrcRedHit> {
     let mut seen = HashSet::new();
     by_title
@@ -1387,8 +1162,6 @@ fn merge_lrc_red_hits(by_title: Vec<LrcRedHit>, by_duration: Vec<LrcRedHit>) -> 
         .collect()
 }
 
-/// The free text `/search.json` is asked. It finds nothing for a word with an
-/// apostrophe ("L'orchestrina") but does for the words around it.
 fn search_query(title: &str, artist: &str) -> String {
     format!("{title} {artist}")
         .replace(['\'', '’'], " ")
@@ -1396,9 +1169,6 @@ fn search_query(title: &str, artist: &str) -> String {
         .to_string()
 }
 
-/// One `/search.json` query: the hits for a title and artist written as free
-/// text. It finds songs `/match.json` cannot when lrc.red credits the artist
-/// differently (IRIS OUT is by "米津玄师", not "Kenshi Yonezu").
 async fn lrc_red_text_hits(
     client: &reqwest::Client,
     title: &str,
@@ -1424,11 +1194,6 @@ async fn lrc_red_text_hits(
     Ok(matches.hits)
 }
 
-/// The recordings lrc.red lists for a song that plausibly are it, best
-/// first, each with its ISRC. `/match.json` is asked first; the text search,
-/// the halves of a dual-script title, and the primary artist of a joined one
-/// follow only while no hit is named exactly like the playing song, so a song
-/// costs extra requests only while it would otherwise be missed or covered.
 async fn lrc_red_matches(
     client: &reqwest::Client,
     title: &str,
@@ -1439,30 +1204,20 @@ async fn lrc_red_matches(
     if has_exact_title(&matched, title, artist, duration_ms) {
         return Ok(matched);
     }
-    // `/match.json` only knows the live version of "Via con me"; the studio
-    // one is credited to "帕羅康提" and found by the text search.
     match lrc_red_text_hits(client, title, artist).await {
         Ok(hits) => matched = merge_text_hits(matched, hits),
         Err(_) if !matched.is_empty() => return Ok(matched),
         Err(error) => return Err(error),
     }
-    // A title in two scripts ("クスシキ - KUSUSHIKI") finds nothing as free
-    // text, while either half alone names the song.
     if !has_exact_title(&matched, title, artist, duration_ms) && !title_halves(title).is_empty() {
         matched = merge_half_hits(client, matched, title, artist).await;
     }
-    // A duet ("Kenshi Yonezu & Hikaru Utada") finds nothing as free text when
-    // lrc.red credits one singer in another script ("米津玄師, Utada"); the
-    // first singer alone finds the song.
     if !has_exact_title(&matched, title, artist, duration_ms)
         && let Some(primary) = primary_artist(artist)
         && let Ok(hits) = lrc_red_text_hits(client, title, primary).await
     {
         matched = merge_text_hits(matched, hits);
     }
-    // An artist credited in a script the provider does not use ("イーグルス" for
-    // "Eagles") finds nothing with the artist in the query, while the title alone
-    // lists the recording; its length and its own artist credit pick it.
     if !has_exact_title(&matched, title, artist, duration_ms)
         && !normalize(artist).is_empty()
         && has_non_latin_letters(artist)
@@ -1473,8 +1228,6 @@ async fn lrc_red_matches(
     Ok(rank_matches(matched, title, artist, duration_ms))
 }
 
-/// Adds text-search hits to ranked candidates, skipping ISRCs already known.
-/// Ranking happens later, once every fallback query has answered.
 fn merge_text_hits(
     mut matched: Vec<(Candidate, String)>,
     hits: Vec<LrcRedHit>,
@@ -1491,8 +1244,6 @@ fn merge_text_hits(
     matched
 }
 
-/// Merges the text-search hits of each half of a dual-script title. The halves
-/// are asked together; a failed half only loses its own hits.
 async fn merge_half_hits(
     client: &reqwest::Client,
     mut matched: Vec<(Candidate, String)>,
@@ -1515,12 +1266,8 @@ async fn merge_half_hits(
     matched
 }
 
-/// The halves of a title naming a song twice ("クスシキ - KUSUSHIKI"), so each
-/// half can be searched on its own. Only a dash with spaces around it splits,
-/// so "KICK BACK -ANIME edit" stays whole.
 fn title_halves(title: &str) -> Vec<String> {
     const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
-    // The rightmost dash, so a dash inside the title is kept whatever kind it is.
     let halves = DASHES
         .iter()
         .filter_map(|dash| title.rsplit_once(dash))
@@ -1533,8 +1280,6 @@ fn title_halves(title: &str) -> Vec<String> {
     if !halves.is_empty() {
         return halves;
     }
-    // "紅(KURENAI)": the second name in brackets, when it is in another script. A
-    // release label such as "(feat. X)" is in the same script and is not one.
     let trimmed = title.trim_end();
     let Some(open) = trimmed
         .strip_suffix(')')
@@ -1552,10 +1297,6 @@ fn title_halves(title: &str) -> Vec<String> {
     vec![outer.to_string(), inner.to_string()]
 }
 
-/// True when some hit is named exactly like the playing song, is not
-/// credited to another artist, and matches the known length. A wrong-length
-/// exact hit must not suppress the fallbacks: `rank_matches` would filter it
-/// out afterwards and the lookup would miss.
 fn has_exact_title(
     hits: &[(Candidate, String)],
     title: &str,
@@ -1571,12 +1312,6 @@ fn has_exact_title(
     })
 }
 
-/// The recordings `/match.json` lists for a song that plausibly are it.
-///
-/// `/match.json` weighs the duration above the title, so with one it lists
-/// other songs of about that length and can leave out the song itself. The
-/// query without a duration finds the song by its name, the one with a
-/// duration finds its variants of the right length; both are ranked here.
 async fn lrc_red_match_candidates(
     client: &reqwest::Client,
     title: &str,
@@ -1595,9 +1330,6 @@ async fn lrc_red_match_candidates(
                     Some((duration_ms as f64 / 1_000.0).round())
                 )
             );
-            // A single failed query must not become a cached miss: when the
-            // surviving query has nothing, the failure is returned so the
-            // lookup is retried later instead of sticking until the next track.
             let (hits, failure) = match (by_title, by_duration) {
                 (Ok(by_title), Ok(by_duration)) => {
                     (merge_lrc_red_hits(by_title, by_duration), None)
@@ -1636,14 +1368,12 @@ fn hit_candidates(hits: Vec<LrcRedHit>) -> Vec<(Candidate, String)> {
         .collect()
 }
 
-/// `/match.json` finds the recording, `/s/{isrc}.ttml` is its lyrics.
 async fn search_lrc_red(
     client: &reqwest::Client,
     title: &str,
     artist: &str,
     duration_ms: Option<u64>,
 ) -> Lookup {
-    // A hit can lack a lyrics file, so fall through to the next best one.
     let ranked = lrc_red_matches(client, title, artist, duration_ms)
         .await?
         .into_iter()
@@ -1652,9 +1382,6 @@ async fn search_lrc_red(
     first_lyrics(client, ranked).await
 }
 
-/// Searches for the full version of an edit by its title without the marker.
-/// Only the best hit is used: its length cannot confirm the song, so a second
-/// guess would be a worse one.
 async fn search_lrc_red_edit(
     client: &reqwest::Client,
     title: &str,
@@ -1664,19 +1391,16 @@ async fn search_lrc_red_edit(
     let hits = lrc_red_hits(client, title, artist, None).await?;
     let mut ranked = rank_edit_matches(hit_candidates(hits), title, artist, edit_ms);
     if ranked.is_empty() {
-        // As for any song, the text search finds what `/match.json` cannot.
         let hits = lrc_red_text_hits(client, title, artist).await?;
         ranked = rank_edit_matches(hit_candidates(hits), title, artist, edit_ms);
     }
     if ranked.is_empty() && !normalize(artist).is_empty() && has_non_latin_letters(artist) {
-        // An artist credited in a script lrc.red does not use: the title alone.
         let hits = lrc_red_text_hits(client, title, "").await?;
         ranked = rank_edit_matches(hit_candidates(hits), title, artist, edit_ms);
     }
     first_lyrics(client, ranked.into_iter().take(1).collect()).await
 }
 
-/// The lyrics of the first ranked recording that has any.
 async fn first_lyrics(client: &reqwest::Client, ranked: Vec<(Candidate, String)>) -> Lookup {
     let started_at = std::time::Instant::now();
     let found = first_found(ranked.clone(), |isrc: String| async move {
@@ -1684,9 +1408,6 @@ async fn first_lyrics(client: &reqwest::Client, ranked: Vec<(Candidate, String)>
     })
     .await?;
     let found = match found {
-        // lrc.red lists a song more than once (single, album, compilation) and
-        // only some of its files carry the romanization: when the best one has
-        // none, a later one that has it is the better choice.
         Some((candidate, isrc, lyrics)) if lacks_romanization(&lyrics) => {
             let later = ranked
                 .iter()
@@ -1720,12 +1441,10 @@ async fn first_lyrics(client: &reqwest::Client, ranked: Vec<(Candidate, String)>
     Ok(Some(build_result(candidate, lyrics, "lrc.red")))
 }
 
-/// True when some line is Japanese and none has a romanization.
 fn lacks_romanization(lyrics: &Lyrics) -> bool {
     lyrics.lines.iter().all(|line| line.romanized.is_none()) && lyrics_have_japanese(lyrics)
 }
 
-/// The lyrics of one recording, or `None` when it has no usable file.
 async fn fetch_lrc_red_ttml(
     client: &reqwest::Client,
     isrc: &str,
@@ -1751,8 +1470,6 @@ async fn fetch_lrc_red_ttml(
     Ok(ttml::parse(&ttml))
 }
 
-/// The first sync of a recording runs lrc.red's alignment model, which takes
-/// seconds; later requests for it are answered from what it stored.
 const WORD_SYNC_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
@@ -1769,7 +1486,6 @@ struct LrcRedLyrics {
 
 #[derive(Deserialize)]
 struct LrcRedLine {
-    /// Words made of one or more timed syllables; empty for an untimed line.
     #[serde(default)]
     words: Vec<Vec<LrcRedWord>>,
 }
@@ -1777,7 +1493,6 @@ struct LrcRedLine {
 #[derive(Deserialize)]
 struct LrcRedWord {
     text: String,
-    /// Seconds.
     begin: f64,
     end: f64,
 }
@@ -1786,8 +1501,6 @@ fn seconds_to_ms(seconds: f64) -> u64 {
     (seconds * 1_000.0).round().max(0.0) as u64
 }
 
-/// The synced lines of a song, one segment per word with its syllables joined.
-/// Untimed lines are left out.
 fn song_to_lyrics(song: &LrcRedSong) -> Option<Lyrics> {
     let mut lines = song
         .lyrics
@@ -1834,14 +1547,10 @@ fn song_to_lyrics(song: &LrcRedSong) -> Option<Lyrics> {
             })
         })
         .collect::<Vec<_>>();
-    // The active line is the last one that has started, which assumes time order.
     lines.sort_by_key(|line| line.start_ms);
     (!lines.is_empty()).then_some(Lyrics { lines })
 }
 
-/// Asks lrc.red to time every word of one recording. `None` means lrc.red
-/// cannot, which will not change on retrying; an error is a failure worth
-/// retrying later.
 async fn sync_lrc_red_words(
     client: &reqwest::Client,
     isrc: &str,
@@ -1869,13 +1578,6 @@ async fn sync_lrc_red_words(
     Ok(song_to_lyrics(&song).filter(Lyrics::is_word_timed))
 }
 
-/// Word-timed lyrics for a song, from lrc.red's alignment model. The song is
-/// found the same way as for a lookup, so a different recording of it is
-/// never timed by mistake.
-///
-/// The answer has no transliteration or translation, and neither has the TTML
-/// lrc.red serves for the recording afterwards (a cached copy of the old one
-/// for five minutes), so the caller keeps those from the lyrics it had.
 pub async fn sync_words(title: &str, artist: &str, duration_ms: Option<u64>) -> Lookup {
     let started_at = std::time::Instant::now();
     let client = http_client()?;
@@ -1895,7 +1597,6 @@ pub async fn sync_words(title: &str, artist: &str, duration_ms: Option<u64>) -> 
             }
         }
     }
-    // A recording lrc.red cannot time falls through to the next best one.
     let ranked = matches.into_iter().take(3).collect();
     let found = first_found(ranked, |isrc: String| async move {
         sync_lrc_red_words(client, &isrc).await
@@ -1915,9 +1616,6 @@ pub async fn sync_words(title: &str, artist: &str, duration_ms: Option<u64>) -> 
     Ok(Some(build_result(candidate, synced, "lrc.red")))
 }
 
-/// How far an LRCLIB recording may be from the playing length. Line times are
-/// only right for the recording they were made against, and lyrics that run
-/// off the audio are worse than none, so this is closer than lrc.red's.
 const LRCLIB_DURATION_TOLERANCE_MS: u64 = 2_000;
 
 #[derive(Deserialize)]
@@ -1926,7 +1624,6 @@ struct LrclibTrack {
     track_name: Option<String>,
     artist_name: Option<String>,
     album_name: Option<String>,
-    /// Seconds.
     duration: Option<f64>,
     synced_lyrics: Option<String>,
     #[serde(default, rename = "lyricsfile")]
@@ -1935,7 +1632,6 @@ struct LrclibTrack {
     has_word_sync: bool,
 }
 
-/// One `/api/search` query: the tracks LRCLIB lists for a title and artist.
 async fn lrclib_search(
     client: &reqwest::Client,
     title: &str,
@@ -1977,11 +1673,6 @@ async fn lrclib_tracks(
         .map_err(|error| provider_error("LRCLIB search", error))
 }
 
-/// The line-timed lyrics of the LRCLIB recording that is the playing song, or
-/// `None`. Strict on purpose: the title must be the playing one (or the playing
-/// one without its release labels), the artist must match and the length must
-/// be within `LRCLIB_DURATION_TOLERANCE_MS`, since the lines are timed against
-/// one recording and any other drifts. The closest in length wins.
 fn pick_lrclib_lyrics(
     tracks: Vec<LrclibTrack>,
     title: &str,
@@ -2019,7 +1710,6 @@ fn pick_lrclib_lyrics(
                     track_title_score(candidate, title, &normalized_artist) == 4
                         && metadata_scores(candidate, title, &normalized_artist).1 > 0
                 })
-                // The length of an edit cannot confirm the song, so its artist must.
                 && (matches!(length, Length::Exactly(_))
                     || !artist_unverified(candidate, &normalized_artist))
         })
@@ -2030,9 +1720,6 @@ fn pick_lrclib_lyrics(
         |(candidate, _, _, _)| candidate,
         &normalized_artist,
     );
-    // LRCLIB holds the same recording more than once, some with the lyrics in
-    // romaji or in English. For a song named in Japanese the ones in Japanese
-    // come first: they are the lyrics, and what a romanization is made from.
     let japanese_song = has_japanese_script(title) || has_japanese_script(artist);
     let mut parsed = matching
         .into_iter()
@@ -2053,7 +1740,6 @@ fn pick_lrclib_lyrics(
     parsed.sort_by_key(|(candidate, lyrics)| {
         (
             japanese_song && !lyrics_have_japanese(lyrics),
-            // Some files hold only the first verse; a whole song is better.
             !covers_song(lyrics, candidate.duration),
             !lyrics.is_word_timed(),
             duration_difference_ms(candidate.duration, Some(length.target_ms())),
@@ -2062,8 +1748,6 @@ fn pick_lrclib_lyrics(
     parsed.into_iter().next()
 }
 
-/// True when the last line starts in the last half of the song, or the song's
-/// length is not known.
 fn covers_song(lyrics: &Lyrics, duration_seconds: Option<f64>) -> bool {
     let (Some(last), Some(seconds)) = (lyrics.lines.last(), duration_seconds) else {
         return true;
@@ -2090,13 +1774,9 @@ fn lyrics_have_japanese(lyrics: &Lyrics) -> bool {
     })
 }
 
-/// The length a recording must have to be the playing one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Length {
-    /// Within `LRCLIB_DURATION_TOLERANCE_MS` of this.
     Exactly(u64),
-    /// This long or longer: the playing recording is a shortened edit and the
-    /// one with lyrics is its full version.
     AtLeast(u64),
 }
 
@@ -2112,7 +1792,6 @@ impl Length {
             Length::Exactly(ms) => {
                 duration_difference_ms(candidate_seconds, Some(ms)) <= LRCLIB_DURATION_TOLERANCE_MS
             }
-            // Room for the rounding of durations, as for lrc.red's.
             Length::AtLeast(ms) => candidate_seconds
                 .filter(|seconds| seconds.is_finite())
                 .is_some_and(|seconds| (seconds * 1_000.0) as u64 + 1_000 >= ms),
@@ -2120,25 +1799,14 @@ impl Length {
     }
 }
 
-/// One LRCLIB search and the song its tracks must be to count.
 #[derive(Debug, Clone, PartialEq)]
 struct LrclibQuery {
-    /// The title and artist asked for; without an artist, the title alone.
     search: (String, Option<String>),
-    /// The title and artist a track must carry.
     title: String,
     artist: String,
-    /// The playing recording is a shortened edit, and the track its full version.
     edit: bool,
 }
 
-/// The searches LRCLIB is asked, in order: as playing, with the primary artist,
-/// without the title's release labels, and both. LRCLIB files "1% Battery Girl
-/// (feat. ChiliChill)" by "Sān-Z & HOYO-MiX" with its lyrics only as "1% Battery
-/// Girl" by "Sān-Z". Then the title and artist a channel put into one title
-/// ("Artist - Song"), and for an artist credited in a script LRCLIB does not
-/// list ("イーグルス" for "Eagles") the title alone. Last, the same for the full
-/// version of an edit ("Song (TV Size)").
 fn lrclib_queries(title: &str, artist: &str) -> Vec<LrclibQuery> {
     fn searches(title: &str, artist: &str) -> Vec<(String, Option<String>)> {
         let primary = primary_artist(artist);
@@ -2193,9 +1861,6 @@ fn lrclib_queries(title: &str, artist: &str) -> Vec<LrclibQuery> {
     queries
 }
 
-/// Line-timed lyrics from LRCLIB, for a song lrc.red does not have. Without the
-/// playing length there is nothing to tell the recording the lines were timed
-/// against from another, so such a song is not looked up.
 async fn fetch_lrclib(
     client: &reqwest::Client,
     title: &str,
@@ -2249,7 +1914,6 @@ async fn fetch_lrclib(
                 );
                 return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
             }
-            // Asking on only makes the limit last: retry the lookup later.
             Err(error) if error.contains("429") => return Err(error),
             Err(error) => failure = Some(error),
         }
@@ -2277,11 +1941,8 @@ async fn fetch_lrclib(
     failure.map_or(Ok(None), Err)
 }
 
-/// Unison's lookups: the Better Lyrics community's lyrics, crowdsourced and
-/// word-timed, filed under the YouTube Music video of a recording.
 const UNISON_URL: &str = "https://unison.betterlyrics.org/lyrics";
 
-/// Hits asked of one Unison search.
 const UNISON_RESULTS: &str = "20";
 
 #[derive(Deserialize)]
@@ -2296,25 +1957,19 @@ struct UnisonEntry {
     song: Option<String>,
     artist: Option<String>,
     album: Option<String>,
-    /// Seconds.
     duration: Option<f64>,
-    /// `ttml`, `lrc` or `plain`.
     format: Option<String>,
-    /// `richsync` (words), `linesync` or `plain`.
     sync_type: Option<String>,
-    /// Only in the entry itself, not in a search hit.
     lyrics: Option<String>,
 }
 
 impl UnisonEntry {
-    /// Plain lyrics have no times to show.
     fn is_timed(&self) -> bool {
         matches!(self.sync_type.as_deref(), Some("richsync" | "linesync"))
             && matches!(self.format.as_deref(), Some("ttml" | "lrc"))
     }
 }
 
-/// One fuzzy search: the entries Unison lists for some words of a title and artist.
 async fn unison_search(client: &reqwest::Client, query: &str) -> Result<Vec<UnisonEntry>, String> {
     let url = request_url(
         "Unison search",
@@ -2339,7 +1994,6 @@ async fn unison_search(client: &reqwest::Client, query: &str) -> Result<Vec<Unis
     Ok(reply.data.unwrap_or_default())
 }
 
-/// The lyrics of one Unison entry, or `None` when it has no usable text.
 async fn unison_lyrics(
     client: &reqwest::Client,
     id: u64,
@@ -2373,16 +2027,8 @@ async fn unison_lyrics(
     }))
 }
 
-/// Unison gives a recording's length in whole seconds.
 const UNISON_ROUNDING_MS: u64 = 500;
 
-/// The timed Unison entries that are the playing song, best first. As for LRCLIB,
-/// the length must be the playing one's, since the lines are timed against one
-/// recording, and for an edit of a song (a TV size) the full version's.
-///
-/// The title must match: lrc.red's search puts the song first, so a hit whose
-/// title is in another script may be taken for it when its artist and length fit,
-/// but Unison's search is fuzzy and lists any song of the artist.
 fn pick_unison_entries(
     entries: Vec<UnisonEntry>,
     title: &str,
@@ -2423,13 +2069,7 @@ fn pick_unison_entries(
     ranked
 }
 
-/// True when a Unison hit is named like the playing song, or like it with a word
-/// or two added ("1% Low Battery Girl" for "1% Battery Girl"), with or without a
-/// guest credit. A title that only contains the playing one ("Despacito 緩緩
-/// (Mandarin Version)") is another recording, and Unison lists those among the
-/// hits of its fuzzy search.
 fn unison_title_matches(candidate: &Candidate, wanted: &[String], normalized_artist: &str) -> bool {
-    // A hit without a track name is known by its album, as in `metadata_scores`.
     let Some(name) = candidate
         .track_name
         .as_deref()
@@ -2453,8 +2093,6 @@ fn unison_title_matches(candidate: &Candidate, wanted: &[String], normalized_art
         })
 }
 
-/// Word-timed lyrics from Unison, for a song lrc.red does not have. Asked with the
-/// same searches as LRCLIB; a hit must match the playing title, artist and length.
 async fn fetch_unison(
     client: &reqwest::Client,
     title: &str,
@@ -2464,7 +2102,6 @@ async fn fetch_unison(
     let Some(duration_ms) = duration_ms else {
         return Ok(None);
     };
-    /// Entries tried for one search, best first.
     const ENTRIES_PER_SEARCH: usize = 3;
     let (title, artist) = (clean_tag(title), clean_artist(artist));
     let started_at = std::time::Instant::now();
@@ -2622,10 +2259,6 @@ fn parse_lyricsfile(yaml: &str) -> Option<Lyrics> {
     (!lines.is_empty()).then_some(Lyrics { lines })
 }
 
-/// Parses LRC text: `[mm:ss.xx]` stamps (a line may carry several) before the
-/// text. Tags such as `[ar:Artist]` and word stamps such as `<00:10.50>` are
-/// dropped. Each line ends where the next stamped one starts, and an empty
-/// stamped line only ends the one before it. `None` when no line has text.
 fn parse_lrc(lrc: &str, duration_seconds: Option<f64>) -> Option<Lyrics> {
     let mut entries: Vec<(u64, String)> = Vec::new();
     for raw in lrc.lines() {
@@ -2680,8 +2313,6 @@ fn parse_lrc(lrc: &str, duration_seconds: Option<f64>) -> Option<Lyrics> {
     (!lines.is_empty()).then_some(Lyrics { lines })
 }
 
-/// The milliseconds of an LRC stamp's inside: "01:23.45", "01:23" or "1:23.456".
-/// `None` for a tag such as "ar:Artist".
 fn parse_lrc_stamp(tag: &str) -> Option<u64> {
     let (minutes, seconds) = tag.split_once(':')?;
     if minutes.is_empty() || !minutes.chars().all(|char| char.is_ascii_digit()) {
@@ -2703,7 +2334,6 @@ fn parse_lrc_stamp(tag: &str) -> Option<u64> {
     )
 }
 
-/// The text of an LRC line without the `<mm:ss.xx>` stamps of enhanced LRC.
 fn strip_lrc_word_stamps(text: &str) -> String {
     let mut stripped = String::with_capacity(text.len());
     let mut rest = text;
@@ -2738,15 +2368,12 @@ mod tests {
 
     #[test]
     fn tags_are_cleaned_the_way_the_providers_write_them() {
-        // Full-width letters, as a Japanese tag editor types them.
         assert_eq!(
             clean_tag("\u{FF2C}\u{FF45}\u{FF4D}\u{FF4F}\u{FF4E}\u{3000}\u{FF01}"),
             "Lemon !"
         );
-        // A voiced kana as the plain kana and its combining mark.
         assert_eq!(clean_tag("ゼ"), "ゼ");
         assert_eq!(clean_tag("セ\u{3099}"), "ゼ");
-        // YouTube Music's channel for an artist.
         assert_eq!(clean_artist("Kenshi Yonezu - Topic"), "Kenshi Yonezu");
         assert_eq!(clean_artist("Topic"), "Topic");
         assert_eq!(normalize("\u{FF2C}ＥＭＯＮ"), "lemon");
@@ -2780,14 +2407,12 @@ mod tests {
         let romaji = Some("[00:01.00] Yume nara ba dore hodo yokatta deshou");
         let japanese = Some("[00:01.00] 夢ならばどれほどよかったでしょう");
         let tracks = vec![
-            // The romaji is 0.3 s closer in length.
             lrclib_track("Lemon", "米津玄師", Some(256.0), romaji),
             lrclib_track("Lemon", "米津玄師", Some(256.3), japanese),
         ];
         let (_, lyrics) =
             pick_lrclib_lyrics(tracks, "Lemon", "米津玄師", Length::Exactly(256_000)).unwrap();
         assert!(lyrics_have_japanese(&lyrics));
-        // A song named in Latin only keeps the closest in length.
         let tracks = vec![
             lrclib_track("Lemon", "Kenshi Yonezu", Some(256.0), romaji),
             lrclib_track("Lemon", "Kenshi Yonezu", Some(256.3), japanese),
@@ -2841,13 +2466,11 @@ mod tests {
             "Unknown Channel",
             result_of("ひまわりの約束", "秦 基博")
         ));
-        // The same name by an artist whose name cannot be compared.
         assert!(!confirms(
             "Lemon",
             "米津玄師",
             result_of("Lemon", "Kenshi Yonezu")
         ));
-        // The artist with a title in another script.
         assert!(!confirms(
             "うっせぇわ",
             "Ado",
@@ -2858,7 +2481,6 @@ mod tests {
 
     #[test]
     fn two_unrelated_artists_of_the_katakana_credited_song_make_it_ambiguous() {
-        // "Albachiara" as the Japanese storefront lists it: by "ヴァスコ・ロッシ".
         let hits = || {
             vec![
                 (
@@ -2869,7 +2491,6 @@ mod tests {
             ]
         };
         assert!(rank_matches(hits(), "Albachiara", "ヴァスコ・ロッシ", Some(245_000)).is_empty());
-        // One artist alone, even in different spellings, is the song.
         let one = vec![
             (candidate("Albachiara", "The Vasco Rossi", 245.0), "a"),
             (candidate("Albachiara", "Vasco Rossi", 244.0), "b"),
@@ -2878,7 +2499,6 @@ mod tests {
             rank_matches(one, "Albachiara", "ヴァスコ・ロッシ", Some(245_000)).len(),
             2
         );
-        // A hit that names the playing artist is never dropped, and comes first.
         let named = vec![
             (candidate("Albachiara", "Mauro Martins", 246.0), "cover"),
             (candidate("Albachiara", "ヴァスコ・ロッシ", 245.0), "named"),
@@ -2908,8 +2528,6 @@ mod tests {
 
     #[test]
     fn an_edit_is_the_full_version_only_when_its_artist_is_the_playing_one() {
-        // "Lemon (TV Size)" by "米津玄師": the length cannot tell the song from
-        // another "Lemon" that is longer than the edit.
         let hits = vec![
             (candidate("Lemon", "N.E.R.D, Rihanna", 220.0), "other"),
             (candidate("Lemon", "Kenshi Yonezu", 256.0), "song"),
@@ -2922,7 +2540,6 @@ mod tests {
 
     #[test]
     fn the_credit_most_hits_agree_on_is_the_katakana_credited_songs_even_misspelled() {
-        // Laura Pausini's "Strani amori" as LRCLIB lists it, once with a typo.
         let hits = vec![
             (candidate("Strani amori", "Laura Pausini", 256.0), 1),
             (candidate("Strani amori", "Laura Pausini", 256.0), 2),
@@ -2959,7 +2576,6 @@ mod tests {
             ),
             2
         );
-        // A short title is not stretched, and unrelated words are not in order.
         assert_eq!(score(Some("Love Story Of Mine"), "love story"), 2);
         assert_eq!(score(Some("My Big Love"), "my love"), 0);
         assert_eq!(
@@ -3004,8 +2620,6 @@ mod tests {
             artist,
             duration
         ));
-        // Both lengths must be known: a missing player duration or a missing
-        // hit duration means no confirmation.
         assert!(!lrclib_confirms(
             &red,
             &Ok(Some(same.clone())),
@@ -3022,7 +2636,6 @@ mod tests {
             artist,
             duration
         ));
-        // Words of another song do not confirm it.
         let other = with_duration(lyrics_of("Lemon", "米津玄師", "全く違う歌詞の歌です"), 256);
         assert!(!lrclib_confirms(
             &red,
@@ -3031,7 +2644,6 @@ mod tests {
             artist,
             duration
         ));
-        // LRCLIB's credit must itself name the playing artist.
         let cross_script = with_duration(
             lyrics_of("Lemon", "Kenshi Yonezu", "夢ならばどれほどよかったでしょう"),
             256,
@@ -3043,7 +2655,6 @@ mod tests {
             artist,
             duration
         ));
-        // A line-timed lrc.red result still waits for a word-timed alternative.
         let mut line_timed = red.clone();
         line_timed.word_timed = false;
         let same = with_duration(
@@ -3057,7 +2668,6 @@ mod tests {
             artist,
             duration
         ));
-        // The length must be the recording's.
         let longer = with_duration(
             lyrics_of("Lemon", "米津玄師", "夢ならばどれほどよかったでしょう"),
             258,
@@ -3069,7 +2679,6 @@ mod tests {
             artist,
             duration
         ));
-        // A miss or an error confirms nothing.
         assert!(!lrclib_confirms(&red, &Ok(None), title, artist, duration));
         assert!(!lrclib_confirms(
             &red,
@@ -3100,8 +2709,6 @@ mod tests {
 
     #[test]
     fn lrclib_replaces_a_hit_that_only_shares_the_artist_and_the_length() {
-        // The player says "1% Battery Girl" (210.4 s); lrc.red's song of that length
-        // by the artist is the Japanese "暁の空に、輝ける誓い".
         let japanese = lyrics_of(
             "『暁の空に、輝ける誓い』",
             "Sān-Z, HOYO-MiX",
@@ -3112,7 +2719,6 @@ mod tests {
         assert!(!confirms_song(&japanese, title, artist));
         assert!(confirms_song(&english, title, artist));
         assert!(lrclib_beats(&japanese, &english, title, artist));
-        // The same words in both are the song, whoever lists it.
         let same = lyrics_of("1% Battery Girl", "Sān-Z", "Three, two, one, wake up");
         let red = lyrics_of(
             "1% Low Battery Girl (feat. ChiliChill)",
@@ -3124,9 +2730,6 @@ mod tests {
 
     #[test]
     fn a_song_with_a_word_added_beats_another_song_of_the_artist_in_japanese() {
-        // The player says "1% Battery Girl" at 210.4 s. lrc.red files it as
-        // "1% Low Battery Girl" (208.5 s) and has the artist's Japanese song of
-        // 210.6 s, which is not it.
         let hits = vec![
             (
                 candidate("『暁の空に、輝ける誓い』", "Sān-Z, HOYO-MiX", 210.596),
@@ -3152,8 +2755,6 @@ mod tests {
 
     #[test]
     fn a_title_in_both_scripts_is_not_the_playing_song_in_another_script() {
-        // Found by the live fuzzer: "Haruka Kanata" matched the same band's
-        // "Winner and Loser / 勝者と敗者" because both run 242s.
         assert!(!titles_differ_in_script(
             Some("Winner and Loser / 勝者と敗者"),
             "Haruka Kanata"
@@ -3185,7 +2786,6 @@ mod tests {
         let ranked = rank_matches(hits, "Via con me", "Paolo Conte", Some(166_500));
         assert_eq!(ranked.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [2]);
 
-        // Without a playing artist, no credit is preferred over another.
         let scores = |artist| metadata_scores(&candidate("Song", artist, 100.0), "song", "");
         assert_eq!(scores("アーティスト"), scores("Artist"));
     }
@@ -3400,11 +3000,9 @@ mod tests {
 
     #[test]
     fn rank_matches_does_not_pass_off_another_song_in_another_script_without_a_length() {
-        // "IRIS OUT" must not get the lyrics of 感電 just because Kenshi Yonezu sings both.
         let hits = vec![(candidate("感電", "Kenshi Yonezu", 264.5), "other song")];
 
         assert!(rank_matches(hits.clone(), "IRIS OUT", "Kenshi Yonezu", None).is_empty());
-        // Titles of one script still match without a length.
         let same = vec![(candidate("IRIS OUT", "Kenshi Yonezu", 153.0), "song")];
         assert_eq!(
             rank_matches(same, "IRIS OUT", "Kenshi Yonezu", None).len(),
@@ -3414,8 +3012,6 @@ mod tests {
 
     #[test]
     fn a_song_listed_under_the_playing_title_is_not_replaced_by_another_in_another_script() {
-        // AIZO (237.8 s here) is on lrc.red at 215.9 s; ねっこ by the same artist is 239.7 s.
-        // The length rejects AIZO, and ねっこ must not pass off for it.
         let hits = vec![
             (candidate("AIZO", "King Gnu", 215.858), "aizo"),
             (candidate("ねっこ", "King Gnu", 239.729), "nekko"),
@@ -3447,15 +3043,12 @@ mod tests {
 
     #[test]
     fn lrclib_is_asked_for_the_title_alone_when_the_artist_is_credited_in_katakana() {
-        // A Japanese storefront lists "Hotel California" by "イーグルス"; LRCLIB
-        // files it under "Eagles", so the artist cannot be part of the search.
         let queries = lrclib_queries("Hotel California", "イーグルス");
         assert!(
             queries
                 .iter()
                 .any(|query| query.search == ("Hotel California".to_string(), None))
         );
-        // A Latin artist is never dropped from the search.
         assert!(
             lrclib_queries("Hotel California", "Eagles")
                 .iter()
@@ -3483,7 +3076,6 @@ mod tests {
         assert!(queries.iter().any(|query| query.edit
             && query.title == "Pale Blue"
             && query.search == ("Pale Blue".to_string(), Some("Kenshi Yonezu".to_string()))));
-        // The edit itself is asked for first, in case LRCLIB lists it.
         assert!(!queries[0].edit);
     }
 
@@ -3492,9 +3084,7 @@ mod tests {
         let synced = Some("[00:01.00] A line");
         let tracks = || {
             vec![
-                // Another recording named like it, but shorter than the edit.
                 lrclib_track("Pale Blue", "Kenshi Yonezu", Some(60.0), synced),
-                // A live recording and a cover are other songs.
                 lrclib_track("Pale Blue (Live)", "Kenshi Yonezu", Some(300.0), synced),
                 lrclib_track("Pale Blue", "Someone Else", Some(300.0), synced),
                 lrclib_track("Pale Blue", "Kenshi Yonezu", Some(260.0), synced),
@@ -3507,7 +3097,6 @@ mod tests {
             "Kenshi Yonezu",
             Length::AtLeast(118_000),
         );
-        // The closest to the edit's length that is at least as long.
         assert_eq!(
             picked.map(|(candidate, _)| candidate.duration),
             Some(Some(260.0))
@@ -3516,10 +3105,6 @@ mod tests {
 
     #[test]
     fn a_track_by_another_artist_in_the_same_script_is_not_the_katakana_credited_song() {
-        // イーグルス could be "Eagles"; "Hotel California" by Gipsy Kings is
-        // as unrelated as any other Latin name, and so is "Eagles of Death Metal"
-        // only because it is a different credit. A katakana credit proves nothing
-        // about a Latin one, so only the length and the exact title decide.
         let candidate = |artist: &str| Candidate {
             track_name: Some("Hotel California".to_string()),
             artist_name: Some(artist.to_string()),
@@ -3527,11 +3112,9 @@ mod tests {
             duration: Some(391.0),
         };
         assert!(!artist_conflicts(&candidate("Eagles"), "イーグルス"));
-        // A different name in the same script is a different artist.
         assert!(artist_conflicts(&candidate("Gipsy Kings"), "eagles"));
         assert!(!artist_conflicts(&candidate("Eagles"), "eagles"));
         assert!(artist_conflicts(&candidate("花僮"), "米津玄師"));
-        // A name that mixes both scripts cannot be told from the playing one.
         assert!(!artist_conflicts(
             &candidate("Official胡子男dism"),
             "official髭男dism"
@@ -3545,9 +3128,6 @@ mod tests {
 
     #[test]
     fn a_single_named_like_the_song_stands_for_a_title_lrc_red_spells_differently() {
-        // lrc.red files "1% Battery Girl" as "1% Low Battery Girl" on the single
-        // of that name. Another song of the artist, in Japanese, is 1 s off the
-        // playing length (210 s), which used to make it pass as a transliteration.
         for playing_ms in [208_547, 209_507, 210_000, 210_596, 211_000] {
             let hits = vec![
                 (
@@ -3591,7 +3171,6 @@ mod tests {
             |track: &str, album: &str| on_album(candidate(track, "AC/DC", 317.0), album);
         let title = canonical_title("Back In Black", &normalize("AC/DC"));
 
-        // Every track of an album named like the song is not the song.
         assert_eq!(
             single_title_score(&on_single("Shoot to Thrill", "Back In Black"), &title),
             0
@@ -3603,7 +3182,6 @@ mod tests {
             ),
             2
         );
-        // A name that is only part of the title is not the song.
         assert_eq!(
             single_title_score(&on_single("Back In Black", "Black - Single"), &title),
             0
@@ -3631,7 +3209,6 @@ mod tests {
         let featured = "1 battery girl feat chilichill";
         let plain = "1 battery girl";
 
-        // The song, with the feature credit on either side or none.
         assert_eq!(
             single_title_score(
                 &on_single("1% Low Battery Girl (feat. ChiliChill)"),
@@ -3647,15 +3224,12 @@ mod tests {
             single_title_score(&on_single("1% Low Battery Girl"), plain),
             2
         );
-        // The version without the feature is not the featured song.
         assert_eq!(
             single_title_score(&on_single("1% Low Battery Girl"), featured),
             0
         );
-        // A B-side with a title of its own is another song.
         assert_eq!(single_title_score(&on_single("Dead Battery"), featured), 0);
         assert_eq!(single_title_score(&on_single("Dead Battery"), plain), 0);
-        // Nor are its instrumental, remix or live recordings.
         for other in [
             "1% Low Battery Girl (Instrumental)",
             "1% Low Battery Girl - Instrumental",
@@ -3672,8 +3246,6 @@ mod tests {
 
     #[test]
     fn a_b_side_on_the_single_is_not_the_song() {
-        // Same artist, same length, on the single of the playing song, but
-        // another song: it must neither pass nor hide the cross-script match.
         let hits = vec![(
             on_album(
                 candidate("Dead Battery", "Sān-Z & HOYO-MiX", 208.0),
@@ -3731,8 +3303,6 @@ mod tests {
 
     #[test]
     fn a_credit_in_another_script_does_not_make_another_song_a_transliteration() {
-        // "1% Battery Girl" is not on lrc.red; this other song of the artist is
-        // 1 s longer and only its featured singer is written in Chinese.
         let hits = vec![(
             candidate(
                 "As the sugar cube floats, fleeting in time (feat. 阿兰·达瓦卓玛)",
@@ -3757,13 +3327,8 @@ mod tests {
     fn a_title_in_another_script_needs_a_closer_length_than_a_matching_one() {
         let hits = vec![(candidate("ねっこ", "King Gnu", 239.729), "nekko")];
 
-        // 2 s away: another song of about that length.
         assert!(rank_matches(hits.clone(), "AIZO", "King Gnu", Some(237_761)).is_empty());
-        // Half a second away is still a coincidence: the fuzzer found "Hello Song" passing
-        // for 恋 and "Girl A" for ワタリドリ at 0.5-0.7 s. One catalog's copy of a recording
-        // differs from another's by a few milliseconds, not by half a second.
         assert!(rank_matches(hits.clone(), "AIZO", "King Gnu", Some(239_200)).is_empty());
-        // Within a fraction of that: the same recording under its title in another script.
         assert_eq!(
             rank_matches(hits, "AIZO", "King Gnu", Some(239_650)).len(),
             1
@@ -3773,11 +3338,9 @@ mod tests {
     #[test]
     fn a_title_that_only_contains_the_playing_one_is_not_vouched_for_by_an_artist_in_another_script()
      {
-        // "Lemon" by 米津玄師 came back as a Chinese song "Lemon·柠檬气息" by 花僮, 1 s longer.
         let hits = vec![(candidate("Lemon·柠檬气息", "花僮", 257.4), "chinese")];
         assert!(rank_matches(hits, "Lemon", "米津玄師", Some(256_000)).is_empty());
 
-        // A hit named exactly like the song still is, whatever script its artist is in.
         let hits = vec![(candidate("Lemon", "Kenshi Yonezu", 255.8), "song")];
         assert_eq!(
             rank_matches(hits, "Lemon", "米津玄師", Some(256_000)).len(),
@@ -3825,7 +3388,6 @@ mod tests {
 
     #[test]
     fn accents_and_combining_marks_do_not_change_a_title() {
-        // macOS files spell "ò" as "o" and U+0300, and lrc.red has "Partiro" without one.
         assert_eq!(
             normalize("Con te partiro\u{300}"),
             normalize("Con te partirò")
@@ -3833,7 +3395,6 @@ mod tests {
         assert_eq!(normalize("Con te partirò"), normalize("Con Te Partiro"));
         assert_eq!(normalize("Più Bella Cosa"), normalize("Piu' bella cosa"));
         assert_eq!(normalize("Felicita\u{300}"), "felicita");
-        // は and a combining U+309A is ぱ, か and U+3099 is が, and カ is ガ likewise.
         assert_eq!(normalize("は\u{309A}"), "ぱ");
         assert_eq!(
             normalize("ドライフラワー"),
@@ -3841,7 +3402,6 @@ mod tests {
         );
         assert_eq!(normalize("ガ"), normalize("カ\u{3099}"));
         assert_eq!(normalize("う\u{3099}"), "ゔ");
-        // A mark that makes no kana is dropped, as before, and plain kana are kept.
         assert_eq!(normalize("あ\u{3099}"), "あ");
         assert_ne!(normalize("かな"), normalize("がな"));
     }
@@ -3884,14 +3444,11 @@ mod tests {
             timed,
             [
                 (1_500, 4_000, "First line"),
-                // The empty line at 7 s only ends this one.
                 (4_000, 7_000, "Chorus line"),
                 (9_100, 10_500, "Last line"),
-                // The last line ends with the song.
                 (10_500, 12_000, "Chorus line"),
             ]
         );
-        // A line is timed as a whole, so the song is shown line by line.
         assert!(!lyrics.is_word_timed());
     }
 
@@ -3998,13 +3555,9 @@ mod tests {
         let synced = Some("[00:01.00] A line");
         let tracks = || {
             vec![
-                // Another recording of it.
                 lrclib_track("AIZO", "King Gnu", Some(215.8), synced),
-                // Another artist's version of the same length.
                 lrclib_track("AIZO", "Danie Green", Some(237.9), synced),
-                // Another song.
                 lrclib_track("ねっこ", "King Gnu", Some(237.9), synced),
-                // Plain lyrics only, and no length.
                 lrclib_track("AIZO", "King Gnu", Some(237.9), None),
                 lrclib_track("AIZO", "King Gnu", None, synced),
             ]
@@ -4015,7 +3568,6 @@ mod tests {
         let mut with_match = tracks();
         with_match.push(lrclib_track("AIZO", "King Gnu", Some(239.5), synced));
         with_match.push(lrclib_track("aizo", "king gnu", Some(238.0), synced));
-        // Within 2 s, the closest in length.
         assert_eq!(pick(with_match, 237_761), Some(Some(238.0)));
     }
 
@@ -4041,7 +3593,6 @@ mod tests {
 
     #[test]
     fn a_title_with_its_credits_in_another_order_is_the_same_song() {
-        // The player says "(Edit) (feat. X)", lrc.red "(feat. X) [Edit]".
         let hits = vec![
             (
                 candidate(
@@ -4066,7 +3617,6 @@ mod tests {
         );
         assert_eq!(known.iter().map(|hit| hit.1).collect::<Vec<_>>(), ["edit"]);
 
-        // Without a length, the exact edit is still preferred to the album version.
         let unknown = rank_matches(hits, playing, "Grover Washington, Jr.", None);
         assert_eq!(unknown[0].1, "edit");
     }
@@ -4084,7 +3634,6 @@ mod tests {
         assert_eq!(stripped("The Cruel Angel's Thesis - TV Size"), expected);
         assert_eq!(stripped("The Cruel Angel's Thesis – TV Size"), expected);
         assert_eq!(stripped("The Cruel Angel's Thesis — TV Size"), expected);
-        // A dash of another kind inside the title stays in it.
         assert_eq!(
             stripped("My Song - Remix – TV Size"),
             Some("My Song - Remix".to_string())
@@ -4096,7 +3645,6 @@ mod tests {
 
     #[test]
     fn a_song_credited_to_the_artist_in_another_script_is_kept_and_its_covers_are_not() {
-        // What `/search.json?q=IRIS OUT Kenshi Yonezu` lists, with the song first.
         let hits = vec![
             (candidate("IRIS OUT", "米津玄师", 151.573), "official"),
             (candidate("IRIS OUT", "Trickle", 146.694), "other length"),
@@ -4112,7 +3660,6 @@ mod tests {
 
         let ranked = rank_matches(hits, "IRIS OUT", "Kenshi Yonezu", Some(153_181));
 
-        // The cover only contains the title and is by another artist, so it is not offered at all.
         let order = ranked.iter().map(|(_, id)| *id).collect::<Vec<_>>();
         assert_eq!(order, ["official"]);
     }
@@ -4122,7 +3669,6 @@ mod tests {
         let full = candidate("残酷な天使のテーゼ", "Yoko Takahashi", 245.9);
         let shorter = candidate("残酷な天使のテーゼ", "Yoko Takahashi", 60.0);
         let other_artist = candidate("残酷な天使のテーゼ", "Someone Else", 245.9);
-        // lrc.red lists the song it ranks highest first.
         let hits = vec![
             (full, "full"),
             (shorter, "shorter"),
@@ -4137,7 +3683,6 @@ mod tests {
 
     #[test]
     fn an_edit_does_not_take_another_song_of_the_artist_in_another_script() {
-        // "IRIS OUT (TV Size)": lrc.red's own best hit is another song, and 感電 is longer.
         let hits = vec![
             (candidate("KICK BACK", "Kenshi Yonezu", 193.5), "kick back"),
             (candidate("感電", "Kenshi Yonezu", 264.5), "another song"),
@@ -4280,12 +3825,9 @@ mod tests {
             title_halves("革命道中 — On The Way"),
             ["革命道中", "On The Way"]
         );
-        // A dash without spaces around it is part of the title.
         assert!(title_halves("KICK BACK -ANIME edit").is_empty());
         assert!(title_halves("JANE DOE").is_empty());
-        // An empty half is dropped, the other still searches.
         assert_eq!(title_halves(" - KUSUSHIKI"), ["KUSUSHIKI"]);
-        // A repeated dash splits at the rightmost one.
         assert_eq!(title_halves("A - B - C"), ["A - B", "C"]);
     }
 
@@ -4305,15 +3847,8 @@ mod tests {
 
     #[test]
     fn the_official_duet_beats_a_cover_the_joined_search_misses() {
-        // What the merged fallbacks list for "JANE DOE" by
-        // "Kenshi Yonezu & Hikaru Utada": the cover from the joined-artist
-        // queries, whose file holds a few placeholder lines, and the official
-        // recording from the primary-artist text search, credited to
-        // "米津玄師, Utada".
         let cover = candidate("JANE DOE", "vally.exe", 234.44);
 
-        // The cover alone never counts as exact: its artist says nothing
-        // about the duet, so the fallbacks run.
         assert!(!has_exact_title(
             &[(cover.clone(), "cover".to_string())],
             "JANE DOE",
@@ -4334,8 +3869,6 @@ mod tests {
             Some(236_000),
         );
 
-        // The cover is credited to another artist in the same script, so it is
-        // not offered at all, not even as a second choice.
         assert_eq!(
             ranked.iter().map(|(_, id)| id.as_str()).collect::<Vec<_>>(),
             ["official"]
@@ -4344,9 +3877,6 @@ mod tests {
 
     #[test]
     fn a_dual_script_title_prefers_the_half_matching_recording() {
-        // What the half query "KUSUSHIKI Mrs. GREEN APPLE" lists: the official
-        // recording and a cover. The full title only ever scores a partial
-        // match, so the half fallbacks run.
         let hits = vec![
             (
                 candidate("KUSUSHIKI", "Mrs. GREEN APPLE", 189.427),
@@ -4399,7 +3929,6 @@ mod tests {
 
     #[test]
     fn the_deadline_covers_every_request_a_lookup_makes() {
-        // Three sequential 20 ms "requests" cannot fit in 30 ms in total.
         let slow = within_deadline("lrc.red", Duration::from_millis(30), async {
             for _ in 0..3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4447,7 +3976,6 @@ mod tests {
         assert_eq!(missing.map(|found| found.is_some()), Ok(false));
     }
 
-    /// The start of what `POST /s/AUDJ02102297/sync` answered.
     const SYNCED_SONG: &str = r#"{"id":"AUDJ02102297","lyrics":{"lines":[
         {"words":[[{"text":"Some","begin":15.816,"end":16.345},{"text":"one","begin":16.345,"end":16.776}],
             [{"text":"said","begin":16.776,"end":17.296}],
@@ -4487,7 +4015,6 @@ mod tests {
         let lyrics = song_to_lyrics(&song).unwrap();
 
         assert!(lyrics.is_word_timed());
-        // The untimed line is left out.
         assert_eq!(lyrics.lines.len(), 2);
         let first = &lyrics.lines[0];
         assert_eq!((first.start_ms, first.end_ms), (15_816, 19_662));
@@ -4595,9 +4122,6 @@ mod tests {
 
     #[test]
     fn unison_lists_the_song_under_its_recordings_title_and_the_albums() {
-        // What Unison answers for "1% Battery Girl Sān-Z": the recording the player
-        // plays (209 s, "Low" in its title), another recording of 199 s, a song
-        // that merely sounds alike and a text without times.
         let entries = vec![
             unison_entry(
                 15592,
@@ -4656,7 +4180,6 @@ mod tests {
             picked.iter().map(|(_, entry)| entry.id).collect::<Vec<_>>(),
             [1]
         );
-        // The length is the recording's: a second off is as good as the player's.
         assert!(
             pick_unison_entries(
                 vec![song(1, "Vasco Rossi", 213.0)],
@@ -4690,14 +4213,12 @@ mod tests {
             "Three, two, one, wake up",
         );
         assert!(unison_beats(&japanese, &english, "Sān-Z & HOYO-MiX"));
-        // The same words are the same song, and lrc.red's stays.
         let red = lyrics_of(
             "1% Low Battery Girl (feat. ChiliChill)",
             "Sān-Z & HOYO-MiX",
             "Three, two, one, wake up",
         );
         assert!(!unison_beats(&red, &english, "Sān-Z & HOYO-MiX"));
-        // A credit that shares no name with the playing artist does not vouch.
         let stranger = lyrics_of("1% Battery Girl", "Mauro Martins", "Another song");
         assert!(!unison_beats(&japanese, &stranger, "Sān-Z & HOYO-MiX"));
     }
@@ -4708,17 +4229,14 @@ mod tests {
         let japanese = lyrics_of("Unravel", artist, "教えて 教えてよ その仕組みを");
         let hangul = lyrics_of("Unravel", artist, "오시에테 오시에테요 소노 시쿠미오");
         let same = lyrics_of("Unravel", artist, "教えて 教えてよ その仕組みを");
-        // Unison holds a transliteration in Hangul; LRCLIB has the song itself.
         assert_eq!(
             better_alternative(Some(&hangul), Some(&japanese), title, artist),
             Some(Alternative::Lrclib)
         );
-        // The same words, whoever has them: Unison's are timed by word.
         assert_eq!(
             better_alternative(Some(&same), Some(&japanese), title, artist),
             Some(Alternative::Unison)
         );
-        // LRCLIB's lyrics must be known to be the song's to outweigh Unison's.
         let stranger = lyrics_of("Other", "Someone", "Another song entirely");
         assert_eq!(
             better_alternative(Some(&hangul), Some(&stranger), title, artist),
@@ -4795,7 +4313,6 @@ mod tests {
             Length::Exactly(209_000),
         );
         assert_eq!(picked.len(), 1);
-        // Another song with that credit is still another song.
         let other = Candidate {
             track_name: Some("Moonlight (feat. Someone)".to_string()),
             artist_name: Some("Sān-Z".to_string()),
@@ -4808,8 +4325,6 @@ mod tests {
 
     #[test]
     fn unison_takes_no_other_song_of_the_artist_for_a_title_in_another_script() {
-        // Fuzzy search lists the artist's songs; one of the same length is not the
-        // song the player names in katakana.
         let entries = || {
             vec![unison_entry(
                 9,
