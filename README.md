@@ -27,39 +27,33 @@
 </p>
 
 <p align="center">
-  <sub>The <a href="https://music-companion-orcin.vercel.app/">website</a> runs the real settings window next to a live lyrics preview. The animation above is captured from it.</sub>
+  <sub>Try the settings and a live lyrics preview on the <a href="https://music-companion-orcin.vercel.app/">website</a>.</sub>
 </p>
 
 ## Highlights
 
-- 🎤 **Word-by-word sync**, with line-by-line as the fallback, from [lrc.red](https://lrc.red/), with [Unison](https://unison.betterlyrics.org/) (the Better Lyrics community) and [LRCLIB](https://lrclib.net/) for songs it lacks.
-- 🌏 **Romanization and translation** for Japanese, Korean, Chinese, Arabic, and Devanagari lyrics.
-- 👥 **Duets and background vocals**, set apart on the right and under the line.
-- 🔊 **Volume shortcuts** (Ctrl+Up / Ctrl+Down on Windows, Ctrl+Cmd+Up / Down on macOS), 🇮🇹 an **Italian interface** and a one-click **feedback** report for a wrong song.
-- 🪟 **Glass overlay**: transparent and always on top, with click-through when you need it.
-- 🎹 **Global hotkeys** and a tray or menu bar icon, so it never gets in the way.
-- 🎨 **Yours to tune**: opacity, blur, typography, and a fresh accent colour for every song.
-
-See the [full feature list](docs/features.md).
+- 🎤 **Word-by-word lyrics** from [lrc.red](https://lrc.red/), [Unison](https://unison.betterlyrics.org/) and [LRCLIB](https://lrclib.net/).
+- 🌏 **Romanization and translation** for Japanese, Korean, Chinese, Arabic and Devanagari lyrics.
+- 👥 **Duets and background vocals**, shown apart from the lead.
+- 🪟 **Glass overlay**, always on top, with click-through when you need it.
+- 🎹 **Global hotkeys** and a tray or menu bar icon.
+- 🎨 **Yours to tune**: opacity, blur, typography and accent colour.
 
 ## Install
 
-Download the Windows `.exe` from the
-[latest release](https://github.com/JustMarkDev/music-companion/releases/latest), start Music Companion, and play
-something. That's it: no Bun, Node.js, Rust, or CMake needed.
+**Windows:** download the `.exe` from the
+[latest release](https://github.com/JustMarkDev/music-companion/releases/latest), start Music Companion and play
+something.
 
-macOS has no published build: run it from source with a local development build,
-as described in [Contributing](CONTRIBUTING.md).
+**macOS:** there is no published build; [run it from source](CONTRIBUTING.md).
 
 ## Documentation
 
-| Guide                                      | What's in it                                                 |
-| ------------------------------------------ | ------------------------------------------------------------ |
-| [Using Music Companion](docs/usage.md)     | First launch, controls, and the tray or menu bar             |
-| [Features](docs/features.md)               | Everything the overlay does                                  |
-| [Platform support](docs/platforms.md)      | Windows and macOS differences, and how macOS reads playback  |
-| [Troubleshooting](docs/troubleshooting.md) | When no player appears or lyrics look wrong                  |
-| [Contributing](CONTRIBUTING.md)            | Building from source, quality checks, releases, and the code |
+- [Using Music Companion](docs/usage.md)
+- [Features](docs/features.md)
+- [Platform support](docs/platforms.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
