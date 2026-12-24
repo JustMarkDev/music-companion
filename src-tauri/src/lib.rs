@@ -553,12 +553,10 @@ fn title_bar_cursor_target(
         && cursor.0 < origin.0 + size.0
         && cursor.1 >= origin.1
         && cursor.1 < origin.1 + size.1;
-    (!inside).then(|| {
-        (
-            origin.0 + size.0 / 3.0,
-            origin.1 + TITLE_BAR_CURSOR_OFFSET * scale,
-        )
-    })
+    (!inside).then_some((
+        origin.0 + size.0 / 3.0,
+        origin.1 + TITLE_BAR_CURSOR_OFFSET * scale,
+    ))
 }
 
 static SKIP_FOCUS_CURSOR_WARP: AtomicBool = AtomicBool::new(false);

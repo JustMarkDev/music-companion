@@ -567,10 +567,7 @@ fn current_timeline_position(
 
     let last_updated_ms = last_updated_ticks as u64 / 10_000;
     let elapsed_ms = now_ms.saturating_sub(last_updated_ms);
-    let position_ms =
-        position_ms.saturating_add((elapsed_ms as f64 * playback_rate).round() as u64);
-
-    position_ms
+    position_ms.saturating_add((elapsed_ms as f64 * playback_rate).round() as u64)
 }
 
 #[cfg(test)]
