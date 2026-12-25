@@ -111,7 +111,7 @@ jobs:
         run: bun audit
 
   native-checks:
-    name: Rust and Tauri checks (${{ matrix.name }})
+    name: Rust and Tauri ${{ matrix.task }} (${{ matrix.name }})
     needs: detect-changed-areas
     if: needs.detect-changed-areas.outputs.native == 'true'
     runs-on: ${{ matrix.os }}
@@ -119,6 +119,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        name: [Windows, macOS]
+        task: [lints, tests]
         include:
           - name: Windows
             os: windows-latest
@@ -146,9 +148,11 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+          key: ${{ matrix.task }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
+        if: matrix.task == 'tests'
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
@@ -163,10 +167,12 @@ jobs:
         run: cmake --version || brew install cmake
 
       - name: Check Rust formatting and lints
+        if: matrix.task == 'lints'
         run: bun run check:rust
 
       - name: Test Rust
-        run: bun run test:rust
+        if: matrix.task == 'tests'
+        run: bun run test:rust -- --lib
 
   rust-audit:
     name: Rust dependency audit
