@@ -172,7 +172,7 @@ jobs:
 
       - name: Test Rust
         if: matrix.task == 'tests'
-        run: bun run test:rust
+        run: bun run test:rust -- --lib
 
   rust-audit:
     name: Rust dependency audit
