@@ -6,16 +6,13 @@
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   --overlay-opacity: 1;
-  --backdrop-blur: 20px;
   --window-radius: 0px;
   --lyric-size-scale: 1;
   --active-lyric-scale: 1.075;
   --line-spacing: 0.4em;
   --surface: hsla(210, 18%, 7%, var(--overlay-opacity));
-  --surface-strong: hsla(210, 20%, 5%, calc(var(--overlay-opacity) + 0.02));
   --text: #f8fbff;
   --muted: #b6c1c9;
-  --soft: rgba(255, 255, 255, 0.1);
   --accent: hsl(174 100% 56%);
   --on-accent: #24120c;
   --accent-side: color-mix(in srgb, var(--accent) 55%, #000);
@@ -59,8 +56,7 @@ body,
 }
 
 button,
-input,
-select {
+input {
   font: inherit;
 }
 
@@ -94,13 +90,6 @@ button {
   backdrop-filter: none;
 }
 
-.chrome,
-.lyrics-viewport,
-.settings-panel {
-  position: relative;
-  z-index: 1;
-}
-
 .chrome {
   position: absolute;
   top: 3px;
@@ -114,8 +103,6 @@ button {
   min-height: 26px;
   padding: 0;
   border-bottom: 0;
-  -webkit-user-select: none;
-  user-select: none;
   cursor: grab;
 }
 
@@ -182,8 +169,7 @@ button {
   opacity: 1;
 }
 
-.icon-button.compact-menu-toggle,
-.compact-menu {
+.icon-button.compact-menu-toggle {
   display: none;
 }
 
@@ -277,7 +263,6 @@ button {
   .chrome {
     right: 6px;
     left: 6px;
-    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   #title {
@@ -307,6 +292,7 @@ button {
 
 .lyrics-viewport {
   position: relative;
+  z-index: 1;
   min-height: 0;
   overflow: hidden;
   padding: 42px 0 0;
@@ -325,13 +311,6 @@ button {
   -webkit-mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
   mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
   font-size: calc(var(--lyric-size-scale, 1) * clamp(0.95rem, 0.4rem + 2.2vmin, 3.75rem));
-}
-
-.lyrics-viewport,
-.lyrics-list,
-.lyric-line {
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 .lyrics-list::-webkit-scrollbar {
@@ -1182,13 +1161,7 @@ input[type="range"]:active::-webkit-slider-thumb {
   gap: 8px;
 }
 
-.language-choices .button.active {
-  box-shadow:
-    inset 0 0 0 2px var(--accent),
-    0 4px 0 var(--key-side),
-    0 6px 10px rgb(0 0 0 / 0.2);
-}
-
+.language-choices .button.active,
 .choice.active {
   box-shadow:
     inset 0 0 0 2px var(--accent),
@@ -1238,11 +1211,6 @@ input[type="range"]:active::-webkit-slider-thumb {
 .glass-mica::after {
   background: rgb(30 27 34 / 0.45);
   backdrop-filter: blur(9px);
-}
-
-:root[data-platform="windows"] .glass-mica::after {
-  background: rgb(44 40 51 / 0.88);
-  backdrop-filter: none;
 }
 
 :root[data-platform="windows"] #backdrop-material-card {
@@ -1528,10 +1496,6 @@ body:not(.settings-window) .toast-description {
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
-}
-
-.settings-window .shell {
-  background: transparent;
 }
 
 .settings-window .chrome,

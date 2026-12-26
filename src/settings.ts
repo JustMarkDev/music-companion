@@ -1,4 +1,4 @@
-export type AccentMode = "dynamic" | "manual";
+type AccentMode = "dynamic" | "manual";
 export type BackdropMaterial = "mica" | "acrylic";
 export type HotkeyAction = "pinned" | "next" | "previous" | "playPause" | "volumeUp" | "volumeDown";
 export type Language = "en" | "it";
@@ -88,19 +88,10 @@ export function decodeSettings(stored: string | null): SettingsState {
       fontSize: numeric(value.fontSize, DEFAULT_SETTINGS.fontSize, 0.5, 3),
       lineSpacing: roundStep(numeric(value.lineSpacing, DEFAULT_SETTINGS.lineSpacing, 0.1, 1.2)),
       lyricsScript: decodeLyricsScript(value),
-      showTranslation:
-        typeof value.showTranslation === "boolean"
-          ? value.showTranslation
-          : DEFAULT_SETTINGS.showTranslation,
-      wordSync: typeof value.wordSync === "boolean" ? value.wordSync : DEFAULT_SETTINGS.wordSync,
-      startAtLogin:
-        typeof value.startAtLogin === "boolean"
-          ? value.startAtLogin
-          : DEFAULT_SETTINGS.startAtLogin,
-      startMinimized:
-        typeof value.startMinimized === "boolean"
-          ? value.startMinimized
-          : DEFAULT_SETTINGS.startMinimized,
+      showTranslation: value.showTranslation === true,
+      wordSync: value.wordSync === true,
+      startAtLogin: value.startAtLogin === true,
+      startMinimized: value.startMinimized === true,
       language: value.language === "it" ? "it" : "en",
       accentMode: value.accentMode === "manual" ? "manual" : "dynamic",
       accentColor: isHexColor(value.accentColor)

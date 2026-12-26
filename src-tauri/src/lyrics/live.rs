@@ -19,7 +19,6 @@ const MIN_AGREEMENT: f64 = 0.25;
 struct Song {
     category: String,
     duration_ms: u64,
-    #[serde(default)]
     expect_japanese: Option<bool>,
     variants: Vec<Variant>,
     #[serde(skip)]
@@ -225,9 +224,6 @@ fn mutate(
         Mutation::Shouting => {
             query.title = title.to_uppercase();
             query.artist = artist.to_uppercase();
-            if query.title == title && query.artist == artist {
-                return None;
-            }
         }
         Mutation::ArtistInTitle => {
             query.title = format!("{artist} - {title}");
@@ -236,32 +232,20 @@ fn mutate(
         Mutation::DecomposedAccents => {
             query.title = decompose(title);
             query.artist = decompose(artist);
-            if query.title == title && query.artist == artist {
-                return None;
-            }
         }
         Mutation::DecomposedKana => {
             query.title = decompose_kana(title);
             query.artist = decompose_kana(artist);
-            if query.title == title && query.artist == artist {
-                return None;
-            }
         }
         Mutation::CurlyApostrophe => {
             query.title = title.replace('\'', "\u{2019}");
             query.artist = artist.replace('\'', "\u{2019}");
-            if query.title == title && query.artist == artist {
-                return None;
-            }
         }
         Mutation::LongerBy2s => query.duration_ms = duration_ms + 2_000,
         Mutation::ShorterBy2s => query.duration_ms = duration_ms.saturating_sub(2_000),
         Mutation::FullWidth => {
             query.title = full_width(title);
             query.artist = full_width(artist);
-            if query.title == title && query.artist == artist {
-                return None;
-            }
         }
         Mutation::VideoTitle => {
             query.title = if title.chars().count() % 2 == 0 {
@@ -290,6 +274,13 @@ fn mutate(
             query.title = format!("  {title} ");
             query.artist = format!(" {artist}  ");
         }
+    }
+    if mutation != Mutation::AsIs
+        && query.title == title
+        && query.artist == artist
+        && query.duration_ms == duration_ms
+    {
+        return None;
     }
     Some(query)
 }
@@ -363,30 +354,14 @@ fn plan(songs: &[Song], filter: Option<&str>, mutants: usize) -> Vec<Query> {
     queries
 }
 
-fn has_japanese(text: &str) -> bool {
-    has_japanese_script(text)
-}
-
 fn line_original(line: &Line) -> String {
-    line.text
-        .segments
-        .iter()
-        .map(|segment| segment.text.as_str())
-        .collect::<String>()
-        .trim()
-        .to_string()
+    joined_segments(&line.text).trim().to_owned()
 }
 
 fn line_romanized(line: &Line) -> Option<String> {
-    line.romanized.as_ref().map(|romanized| {
-        romanized
-            .segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect::<String>()
-            .trim()
-            .to_string()
-    })
+    line.romanized
+        .as_ref()
+        .map(|romanized| joined_segments(romanized).trim().to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -443,8 +418,7 @@ fn artist_compatible(got: &str, song: &Song) -> bool {
     }
     song.variants.iter().any(|variant| {
         let wanted = normalize(&variant.artist);
-        let names_match = !got_normalized.is_empty()
-            && !wanted.is_empty()
+        let names_match = !wanted.is_empty()
             && (got_normalized.contains(&wanted) || wanted.contains(&got_normalized));
         names_match || has_non_latin_letters(got) != has_non_latin_letters(&variant.artist)
     })
@@ -575,7 +549,10 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
 
     let lines = &result.lines;
     let texts = lines.iter().map(line_original).collect::<Vec<_>>();
-    let japanese_lines = texts.iter().filter(|text| has_japanese(text)).count();
+    let japanese_lines = texts
+        .iter()
+        .filter(|text| has_japanese_script(text))
+        .count();
     let share = japanese_lines as f64 / lines.len().max(1) as f64;
     match song.expects_japanese() {
         Some(true) if share < 0.1 => problem(
@@ -609,7 +586,7 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
     let (mut romanized_lines, mut dirty) = (0, 0);
     for line in lines {
         let original = line_original(line);
-        if !has_japanese(&original) {
+        if !has_japanese_script(&original) {
             continue;
         }
         if let Some(romanized) = line_romanized(line)
@@ -617,7 +594,7 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
             && romanized != original
         {
             romanized_lines += 1;
-            if has_japanese(&romanized) {
+            if has_japanese_script(&romanized) {
                 dirty += 1;
             }
         }
@@ -663,10 +640,6 @@ fn analyze(song: &Song, result: &LyricsResult) -> Found {
     }
 }
 
-fn agreement(left: &str, right: &str) -> f64 {
-    text_overlap(left, right)
-}
-
 #[derive(Debug, Clone)]
 struct Row {
     query: Query,
@@ -678,10 +651,6 @@ struct Row {
 }
 
 impl Row {
-    fn app(&self) -> &Outcome {
-        &self.app
-    }
-
     fn choose(query: &Query, lrc_red: &Outcome, unison: &Outcome, lrclib: &Outcome) -> Outcome {
         let raw = |outcome: &Outcome| match outcome {
             Outcome::Found(found) => Some((*found.raw).clone()),
@@ -712,15 +681,14 @@ impl Row {
                 ) {
                     return lrc_red.clone();
                 }
-                let beats = match (alternative, &unison_raw, &lrclib_raw) {
-                    (Some(Alternative::Unison), Some(other), _) => {
-                        unison_beats(&red.raw, other, artist)
-                    }
-                    (Some(Alternative::Lrclib), _, Some(other)) => {
-                        lrclib_beats(&red.raw, other, title, artist)
-                    }
-                    _ => false,
-                };
+                let beats = better_recording(
+                    &red.raw,
+                    unison_raw.as_ref(),
+                    lrclib_raw.as_ref(),
+                    title,
+                    artist,
+                )
+                .is_some();
                 if beats {
                     chosen.clone()
                 } else {
@@ -740,7 +708,7 @@ async fn lookup(
     let mut result = attempt().await;
     for round in 1..=4 {
         let Err(error) = &result else { break };
-        if round > 1 && !error.contains("429") {
+        if round > 1 && !is_rate_limited(error) {
             break;
         }
         tokio::time::sleep(Duration::from_secs(2 * round)).await;
@@ -821,7 +789,7 @@ async fn run_query(client: &'static reqwest::Client, mut song: Song, query: Quer
         if let (Outcome::Found(x), Outcome::Found(y)) = (outcomes[a], outcomes[b])
             && japanese(x) == japanese(y)
         {
-            let overlap = agreement(&x.text, &y.text);
+            let overlap = text_overlap(&x.text, &y.text);
             least = Some(least.map_or(overlap, |known| known.min(overlap)));
             if overlap < MIN_AGREEMENT {
                 disagreeing[a] = true;
@@ -1000,7 +968,7 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
             ("lrc.red", &row.lrc_red),
             ("Unison", &row.unison),
             ("LRCLIB", &row.lrclib),
-            ("app", row.app()),
+            ("app", &row.app),
         ] {
             tallies
                 .entry((song.category.clone(), provider))
@@ -1044,14 +1012,14 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
         let Some(base) = base else { continue };
         let slot = quirks.entry(row.query.mutation).or_default();
         slot[0] += 1;
-        match (base.app(), row.app()) {
+        match (&base.app, &row.app) {
             (Outcome::Found(_), Outcome::Found(b)) if b.wrong_song() => {
                 slot[4] += 1;
-                divergences.push((row, format!("wrong song: {}", describe(row.app()))));
+                divergences.push((row, format!("wrong song: {}", describe(&row.app))));
             }
             (Outcome::Found(a), Outcome::Found(b)) => {
                 let same_text = !a.text.is_empty()
-                    && agreement(&a.text, &b.text) >= MIN_AGREEMENT
+                    && text_overlap(&a.text, &b.text) >= MIN_AGREEMENT
                     && (a.japanese_lines * 10 >= a.lines) == (b.japanese_lines * 10 >= b.lines);
                 if (a.track == b.track && a.artist == b.artist) || same_text {
                     slot[1] += 1;
@@ -1061,8 +1029,8 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
                         row,
                         format!(
                             "plain query gave {}, this gave {}",
-                            describe(base.app()),
-                            describe(row.app())
+                            describe(&base.app),
+                            describe(&row.app)
                         ),
                     ));
                 }
@@ -1071,7 +1039,7 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
                 slot[2] += 1;
                 divergences.push((
                     row,
-                    format!("lost: plain query gave {}", describe(base.app())),
+                    format!("lost: plain query gave {}", describe(&base.app)),
                 ));
             }
             (Outcome::Miss, Outcome::Found(b)) if b.wrong_song() => slot[4] += 1,
@@ -1095,9 +1063,16 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
     let app_rows = |keep: &dyn Fn(&Row, &Outcome) -> bool,
                     label: &dyn Fn(&Row, &Outcome) -> String| {
         rows.iter()
-            .filter(|row| keep(row, row.app()))
-            .map(|row| label(row, row.app()))
+            .filter(|row| keep(row, &row.app))
+            .map(|row| label(row, &row.app))
             .collect::<Vec<_>>()
+    };
+    let answer = |row: &Row, outcome: &Outcome| {
+        format!(
+            "{} -> {}",
+            query_label(&songs[row.query.song], &row.query),
+            describe(outcome)
+        )
     };
 
     section(
@@ -1105,13 +1080,7 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
         "App shows another song's lyrics",
         app_rows(
             &|_, outcome| matches!(outcome, Outcome::Found(found) if found.wrong_song()),
-            &|row, outcome| {
-                format!(
-                    "{} -> {}",
-                    query_label(&songs[row.query.song], &row.query),
-                    describe(outcome)
-                )
-            },
+            &answer,
         ),
     );
     section(
@@ -1139,13 +1108,7 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
                                 || found.has(Kind::PartialRomanization)
                                 || found.has(Kind::DirtyRomanization)))
             },
-            &|row, outcome| {
-                format!(
-                    "{} -> {}",
-                    query_label(&songs[row.query.song], &row.query),
-                    describe(outcome)
-                )
-            },
+            &answer,
         ),
     );
     section(
@@ -1156,13 +1119,7 @@ fn report(songs: &[Song], rows: &[Row]) -> String {
                 matches!(outcome, Outcome::Found(found)
                     if !found.wrong_song() && (found.has(Kind::NotSynced) || found.has(Kind::ShortSync)))
             },
-            &|row, outcome| {
-                format!(
-                    "{} -> {}",
-                    query_label(&songs[row.query.song], &row.query),
-                    describe(outcome)
-                )
-            },
+            &answer,
         ),
     );
     section(
@@ -1290,7 +1247,7 @@ async fn live_fuzz() {
     if std::env::var("LYRICS_FUZZ_STRICT").is_ok_and(|value| value == "1") {
         let wrong = rows
             .iter()
-            .filter(|row| matches!(row.app(), Outcome::Found(found) if found.wrong_song()))
+            .filter(|row| matches!(&row.app, Outcome::Found(found) if found.wrong_song()))
             .count();
         assert_eq!(wrong, 0, "{wrong} lookups would show another song's lyrics");
     }
@@ -1362,7 +1319,6 @@ async fn probe() {
     );
 }
 
-#[cfg(test)]
 mod offline {
     use super::*;
 
@@ -1590,9 +1546,9 @@ mod offline {
     #[test]
     fn lyrics_of_one_song_overlap_and_those_of_two_songs_do_not() {
         let one = "shizumuyounitoketeyukuyouni";
-        assert!(agreement(one, one) > 0.99);
-        assert!(agreement(one, "ilovetodancewithyoutonight") < MIN_AGREEMENT);
-        assert_eq!(agreement("", ""), 0.0);
+        assert!(text_overlap(one, one) > 0.99);
+        assert!(text_overlap(one, "ilovetodancewithyoutonight") < MIN_AGREEMENT);
+        assert_eq!(text_overlap("", ""), 0.0);
     }
 
     #[test]

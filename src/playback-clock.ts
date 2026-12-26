@@ -1,6 +1,6 @@
 export const PAUSE_POSITION_TOLERANCE_MS = 750;
 const PLAYING_FALLBACK_TOLERANCE_MS = 10_000;
-export const RESUME_CONFIRMATION_PROGRESS_MS = 100;
+const RESUME_CONFIRMATION_PROGRESS_MS = 100;
 const DISCONTINUITY_CONFIRMATION_GAP_MS = 1_000;
 const DISCONTINUITY_CONFIRMATION_TOLERANCE_MS = 600;
 const BACKWARD_JITTER_MIN_MS = 250;
@@ -15,7 +15,7 @@ type PlaybackSample = {
   playbackRate: number | null;
 };
 
-export type ClockUpdate = {
+type ClockUpdate = {
   selectedPositionMs: number;
   livePositionMs: number | null;
   usedLivePosition: boolean;

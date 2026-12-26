@@ -16,8 +16,6 @@ import {
   getLocalLyricsNotice,
   hasRomanization,
   isSameSong,
-  lyricsEmptyState,
-  normalizeDisplayMetadata,
   normalizeLyricsMetadata,
   playbackVariant,
   resolveActiveLineIndex,
@@ -46,33 +44,16 @@ import {
 } from "./settings";
 
 type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
-const MATERIAL_COPY: Record<
-  typeof PLATFORM,
-  Record<BackdropMaterial, { label: string; description: string }>
-> = {
-  windows: {
-    acrylic: {
-      label: "Acrylic",
-      description: "Live frosted-glass blur of windows behind the overlay.",
-    },
-    mica: {
-      label: "Mica",
-      description: "Efficient opaque backdrop tinted from your desktop wallpaper.",
-    },
+const materialCopy: Record<BackdropMaterial, { label: string; description: string }> = {
+  acrylic: {
+    label: "Clear",
+    description: "Lightly frosted glass that reveals more of the windows behind the overlay.",
   },
-  macos: {
-    acrylic: {
-      label: "Clear",
-      description: "Lightly frosted glass that reveals more of the windows behind the overlay.",
-    },
-    mica: {
-      label: "Regular",
-      description: "Standard glass with a heavier frosted finish.",
-    },
+  mica: {
+    label: "Regular",
+    description: "Standard glass with a heavier frosted finish.",
   },
 };
-
-const materialCopy = MATERIAL_COPY[PLATFORM];
 document.documentElement.dataset.platform = PLATFORM;
 const osName = PLATFORM === "macos" ? "macOS" : "Windows";
 
@@ -87,7 +68,6 @@ type MediaState = {
   positionMs: number;
   durationMs: number | null;
   playbackRate: number | null;
-  playingSessionCount: number;
 };
 
 type HotkeyStatus = {
@@ -160,7 +140,19 @@ const demoState: MediaState = {
   positionMs: 36750,
   durationMs: 184000,
   playbackRate: 1,
-  playingSessionCount: 1,
+};
+
+const waitingState: MediaState = {
+  hasSession: false,
+  isPlaying: false,
+  status: "Media session is starting",
+  title: "",
+  artist: "",
+  album: "",
+  sourceApp: "",
+  positionMs: 0,
+  durationMs: null,
+  playbackRate: null,
 };
 
 function demoLine(
@@ -205,7 +197,7 @@ const demoResult: LyricsResult = {
   ],
 };
 
-const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const tauriAvailable = "__TAURI_INTERNALS__" in window;
 const appWindow = tauriAvailable ? getCurrentWindow() : null;
 const isSettingsWindow =
   appWindow?.label === "settings" ||
@@ -222,8 +214,9 @@ let lyricsRequestId = Date.now();
 
 let settings = loadSettings();
 setLanguage(settings.language);
-let currentMedia: MediaState = demoState;
-let currentPlaybackVariant: PlaybackVariant | null = playbackVariant(demoState);
+const initialMedia = tauriAvailable ? waitingState : demoState;
+let currentMedia: MediaState = initialMedia;
+let currentPlaybackVariant: PlaybackVariant | null = playbackVariant(initialMedia);
 let currentTrackKey = currentPlaybackVariant ? variantToken(currentPlaybackVariant) : "";
 let lyricsLines: LyricLine[] = tauriAvailable
   ? []
@@ -233,13 +226,11 @@ let activeLineIndex = 2;
 let lyricsMode: LyricsMode = tauriAvailable ? "searching" : "synced";
 let lyricsNotice = "";
 let settingsOpen = false;
-let pollTimer = 0;
 let animationFrame = 0;
 let syncIdleTimer = 0;
-const playbackClock = new PlaybackClock(performance.now(), demoState.positionMs);
+const playbackClock = new PlaybackClock(performance.now(), initialMedia.positionMs);
 const demoStartedAtMs = performance.now();
 let renderedLyricsKey = "";
-let lyricsRenderGeneration = 0;
 let lastScrolledLineIndex = -1;
 let activeWordElements: HTMLElement[] = [];
 let activeWordProgress: number[] = [];
@@ -262,8 +253,8 @@ let geometrySaveTimer = 0;
 document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <main class="shell">
     <section class="overlay" id="overlay">
-      <header class="chrome" id="chrome" data-drag-region>
-        <div class="track-meta" data-drag-region>
+      <header class="chrome" id="chrome">
+        <div class="track-meta">
           <h1 id="title">Music Companion</h1>
           <p id="artist">${t("Waiting for media")}</p>
         </div>
@@ -306,15 +297,15 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <aside class="settings-panel" id="settings-panel" hidden>
         <div class="settings-titlebar" data-settings-drag>
           <span class="settings-app-icon" aria-hidden="true">${icons.musicalNote}</span>
-          <span class="settings-app-name">Music Companion</span>
+          <span>Music Companion</span>
           <div class="caption-buttons">
             <button type="button" data-settings-action="minimize" title="${t("Minimize")}" aria-label="${t("Minimize")}">${icons.minus}</button>
             <button type="button" class="caption-close" data-settings-action="close" title="${t("Close")}" aria-label="${t("Close settings")}">${icons.xMark}</button>
           </div>
         </div>
-        <header class="settings-header" id="settings-header" data-settings-drag>
+        <header class="settings-header" data-settings-drag>
           <div class="traffic-lights">
-            <button type="button" class="traffic-close" data-settings-action="close" title="${t("Close")}" aria-label="${t("Close settings")}"></button>
+            <button type="button" data-settings-action="close" title="${t("Close")}" aria-label="${t("Close settings")}"></button>
             <button type="button" class="traffic-minimize" data-settings-action="minimize" title="${t("Minimize")}" aria-label="${t("Minimize")}"></button>
             <span class="traffic-zoom" aria-hidden="true"></span>
           </div>
@@ -328,7 +319,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
 
         <section class="settings-page" id="page-look" role="tabpanel" aria-labelledby="tab-look" data-settings-page="look">
           <div class="settings-grid">
-            <div class="card slider-card">
+            <div class="card">
               ${sliderRow("opacity", t("Background"), 0, 100, 1, "opacity")}
               ${sliderRow("blur-intensity", t("Blur"), 1, 100, 1, "blur")}
               ${sliderRow("font-size", t("Text size"), 0.5, 3, 0.05, "size")}
@@ -491,7 +482,7 @@ async function renderAppVersion() {
 }
 
 async function initializeMainWindowGeometry() {
-  if (!appWindow || isSettingsWindow) return;
+  if (!appWindow) return;
 
   try {
     const stored = localStorage.getItem(MAIN_WINDOW_GEOMETRY_STORAGE_KEY);
@@ -567,19 +558,7 @@ function wireUi() {
     });
   });
 
-  document.querySelector("#chrome")?.addEventListener("pointerdown", (event) => {
-    if (
-      appWindow &&
-      event instanceof PointerEvent &&
-      event.button === 0 &&
-      event.target instanceof Element &&
-      !event.target.closest("button")
-    ) {
-      void safeWindowAction(() => appWindow.startDragging());
-    }
-  });
-
-  document.querySelectorAll("[data-settings-drag]").forEach((region) => {
+  document.querySelectorAll("#chrome, [data-settings-drag]").forEach((region) => {
     region.addEventListener("pointerdown", (event) => {
       if (
         appWindow &&
@@ -688,7 +667,6 @@ function wireUi() {
   const setCompactMenuOpen = (open: boolean) => {
     compactMenuRequestedOpen = open;
     compactMenuTransition = compactMenuTransition
-      .catch(() => undefined)
       .then(() => applyCompactMenuOpen(open))
       .catch(() => undefined);
     return compactMenuTransition;
@@ -724,7 +702,6 @@ function wireUi() {
     settings.fontSize = value;
     saveSettings();
     applySettings();
-    renderLyrics();
   });
 
   bindRange("line-spacing", (value) => {
@@ -774,7 +751,6 @@ function wireUi() {
       "[data-backdrop-material]",
     )?.dataset.backdropMaterial;
     if (!material) return;
-    if (PLATFORM === "windows") return;
     settings.backdropMaterial = material === "acrylic" ? "acrylic" : "mica";
     saveSettings();
     applySettings();
@@ -1033,12 +1009,7 @@ async function setHotkey(action: HotkeyAction, accelerator: string, retryFailed 
       saveSettings();
       hotkeyStatuses = [...hotkeyStatuses.filter((item) => item.action !== action), status];
     } else if (retryFailed) {
-      const conflictingAction =
-        status.conflictAction ??
-        hotkeyStatuses.find(
-          (item) =>
-            item.action !== action && item.registered && item.accelerator === status.accelerator,
-        )?.action;
+      const conflictingAction = status.conflictAction;
       if (conflictingAction && conflictingAction in HOTKEY_ACTION_LABELS) {
         showToast(
           t("Already used by {action}", {
@@ -1058,13 +1029,13 @@ async function setHotkey(action: HotkeyAction, accelerator: string, retryFailed 
     }
   }
   renderHotkeyStatuses();
-  if (tauriAvailable && retryFailed) {
+  if (retryFailed) {
     await safeInvoke("retry_failed_hotkeys");
   }
 }
 
 async function applySavedHotkeys() {
-  if (!tauriAvailable || isSettingsWindow) return;
+  if (!tauriAvailable) return;
   for (const action of Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]) {
     await setHotkey(action, settings.hotkeys[action], false);
   }
@@ -1087,6 +1058,13 @@ function wireWindowEvents() {
       if (await appWindow?.isVisible().catch(() => false)) void syncSettingsAccent();
     });
     void listen("hotkey-statuses-changed", () => void loadHotkeyStatuses());
+    void listen<{ opened: boolean }>("feedback-result", (event) => {
+      if (event.payload.opened) {
+        showToast(t("Feedback ready on GitHub"), t("Check it and press Submit."));
+      } else {
+        showToast(t("Could not open GitHub"), undefined, "error");
+      }
+    });
     return;
   }
 
@@ -1110,17 +1088,7 @@ function wireWindowEvents() {
   void listen("lyrics-cache-cleared", () => {
     clearLyricsCache();
   });
-  if (isSettingsWindow) {
-    void listen<{ opened: boolean }>("feedback-result", (event) => {
-      if (event.payload.opened) {
-        showToast(t("Feedback ready on GitHub"), t("Check it and press Submit."));
-      } else {
-        showToast(t("Could not open GitHub"), undefined, "error");
-      }
-    });
-  } else {
-    void listen("feedback-requested", () => void sendFeedback());
-  }
+  void listen("feedback-requested", () => void sendFeedback());
   void listen<SettingsState>("settings-updated", () => {
     const previous = settings;
     settings = loadSettings();
@@ -1226,11 +1194,10 @@ async function syncStartAtLogin() {
 }
 
 function schedulePolling() {
-  window.clearInterval(pollTimer);
   window.requestAnimationFrame(() => {
     window.setTimeout(() => {
       void pollMedia("startup");
-      pollTimer = window.setInterval(() => void pollMedia("fallback-poll"), POLLING_INTERVAL_MS);
+      window.setInterval(() => void pollMedia("fallback-poll"), POLLING_INTERVAL_MS);
     }, 0);
   });
 }
@@ -1314,23 +1281,13 @@ async function pollMedia(reason = "manual") {
 
 async function loadLyrics(media: MediaState, expectedVariant: PlaybackVariant) {
   const expectedTrackKey = variantToken(expectedVariant);
-  if (!media.hasSession || !media.title) {
-    if (currentTrackKey === expectedTrackKey) {
-      lyricsLines = [];
-      lyricsMode = "missing";
-    }
-    return;
-  }
-
   const localNotice = getLocalLyricsNotice(media.title);
   if (localNotice === "Instrumental") {
-    if (currentTrackKey === expectedTrackKey) {
-      lyricsLines = [];
-      lyricsMode = "instrumental";
-      lyricsNotice = localNotice;
-      invalidateLyricsRender();
-      renderLyrics();
-    }
+    lyricsLines = [];
+    lyricsMode = "instrumental";
+    lyricsNotice = localNotice;
+    invalidateLyricsRender();
+    renderLyrics();
     return;
   }
 
@@ -1376,7 +1333,7 @@ async function loadLyrics(media: MediaState, expectedVariant: PlaybackVariant) {
     window.clearTimeout(lyricsErrorRetryTimer);
     lyricsRetryBudget.reset();
   }
-  applyLyrics(loaded.result, localNotice);
+  applyLyrics(loaded.result);
   renderLyrics();
   scheduleWordSync(media, expectedVariant, loaded.result);
 }
@@ -1389,7 +1346,7 @@ async function retryLyricsForCurrentSong(resetBudget = true) {
   if (resetBudget) lyricsRetryBudget.reset();
   wordSyncTried.delete(trackKey);
   await lyricCache.forget(variant);
-  if (currentPlaybackVariant !== variant || variantToken(variant) !== currentTrackKey) return;
+  if (currentPlaybackVariant !== variant) return;
   lyricsRequestId += 1;
   void safeInvoke("cancel_lyrics_requests", { requestId: lyricsRequestId });
   await loadLyrics(currentMedia, variant);
@@ -1449,7 +1406,7 @@ async function syncWords(media: MediaState, variant: PlaybackVariant, trackKey: 
       timed: Boolean(synced),
     });
     if (synced && currentTrackKey === trackKey) {
-      applyLyrics(synced, getLocalLyricsNotice(media.title));
+      applyLyrics(synced);
       renderLyrics();
     }
   } catch (error) {
@@ -1465,14 +1422,9 @@ function renderWordSyncStatus() {
   if (status) status.hidden = wordSyncingTrackKey === "" || wordSyncingTrackKey !== currentTrackKey;
 }
 
-function applyLyrics(result: LyricsResult | null, fallbackNotice: string | null = null) {
+function applyLyrics(result: LyricsResult | null) {
   currentLyricsResult = result;
-  const display = selectLyricsDisplay(
-    result,
-    currentMedia.title,
-    effectiveLyricsScript(),
-    fallbackNotice,
-  );
+  const display = selectLyricsDisplay(result, currentMedia.title, effectiveLyricsScript());
   lyricsLines = display.lines;
   activeLineIndex = -1;
   wordPositionMs = 0;
@@ -1480,20 +1432,6 @@ function applyLyrics(result: LyricsResult | null, fallbackNotice: string | null 
   lyricsNotice = display.notice;
   invalidateLyricsRender();
   renderLyricsScript();
-}
-
-function updateActiveLine(positionMs = getSyncedPositionMs()) {
-  if (lyricsLines.length === 0) {
-    activeLineIndex = -1;
-    return;
-  }
-
-  activeLineIndex = resolveActiveLineIndex(
-    lyricsLines,
-    positionMs,
-    activeLineIndex,
-    currentMedia.isPlaying,
-  );
 }
 
 function getSyncedPositionMs() {
@@ -1619,7 +1557,7 @@ function renderChrome() {
   renderedChromeKey = nextChromeKey;
   const title = document.querySelector("#title")!;
   const artist = document.querySelector("#artist")!;
-  const displayMetadata = currentMedia.hasSession ? normalizeDisplayMetadata(currentMedia) : null;
+  const displayMetadata = currentMedia.hasSession ? normalizeLyricsMetadata(currentMedia) : null;
 
   const titleText = currentMedia.hasSession
     ? displayMetadata?.title || t("Unknown track")
@@ -1658,8 +1596,7 @@ function renderLyrics() {
   }
 
   if (lyricsMode === "error") {
-    const state = lyricsEmptyState("error");
-    list.innerHTML = `<p class="empty-state"><span>${escapeHtml(t(state.title))}</span><button type="button" class="empty-retry" data-retry-lyrics>${t("Try again")}</button></p>`;
+    list.innerHTML = `<p class="empty-state"><span>${escapeHtml(t("Unable to search for lyrics."))}</span><button type="button" class="empty-retry" data-retry-lyrics>${t("Try again")}</button></p>`;
     return;
   }
 
@@ -1669,21 +1606,17 @@ function renderLyrics() {
   }
 
   if (lyricsMode === "missing" || lyricsLines.length === 0) {
-    const state = lyricsEmptyState("missing");
-    list.innerHTML = `<p class="empty-state">${escapeHtml(t(state.title))}</p>`;
+    list.innerHTML = `<p class="empty-state">${escapeHtml(t("No lyrics found."))}</p>`;
     return;
   }
 
   const duet = lyricsLines.some((line) => line.voice > 0);
   list.innerHTML = lyricsLines
     .map((line, index) => {
-      const distance = Math.abs(index - activeLineIndex);
       const className = [
         "lyric-line",
         line.segments ? "word-synced" : "",
         duet ? (line.voice > 0 ? "voice-second" : "voice-lead") : "",
-        index === activeLineIndex ? "active" : "",
-        distance > 4 ? "far" : "",
       ]
         .filter(Boolean)
         .join(" ");
@@ -1746,7 +1679,12 @@ function ensureSyncLoop() {
 function updateSyncFrame() {
   const previousActiveLineIndex = activeLineIndex;
   const positionMs = getSyncedPositionMs();
-  updateActiveLine(positionMs);
+  activeLineIndex = resolveActiveLineIndex(
+    lyricsLines,
+    positionMs,
+    activeLineIndex,
+    currentMedia.isPlaying,
+  );
   if (activeLineIndex !== previousActiveLineIndex) {
     const previousLine = lyricsLines[previousActiveLineIndex];
     const activeLine = lyricsLines[activeLineIndex];
@@ -1836,32 +1774,17 @@ function updateLyricDom() {
 }
 
 function getLyricsRenderKey() {
-  const romanizedMode = effectiveLyricsScript();
-
-  if (!currentMedia.hasSession) {
-    return `no-session:${romanizedMode}:${lyricsRenderGeneration}`;
-  }
-
-  if (
-    lyricsMode === "searching" ||
-    lyricsMode === "missing" ||
-    lyricsMode === "error" ||
-    lyricsMode === "instrumental" ||
-    lyricsMode === "excluded"
-  ) {
-    return `${lyricsMode}:${currentTrackKey}:${romanizedMode}:${lyricsNotice}:${lyricsRenderGeneration}`;
-  }
-
-  if (lyricsLines.length === 0) {
-    return `missing:${currentTrackKey}:${romanizedMode}:${lyricsRenderGeneration}`;
-  }
-
-  return `${lyricsMode}:${romanizedMode}:${currentTrackKey}:${lyricsRenderGeneration}`;
+  return [
+    currentMedia.hasSession,
+    lyricsMode,
+    currentTrackKey,
+    effectiveLyricsScript(),
+    lyricsNotice,
+  ].join(":");
 }
 
 function invalidateLyricsRender() {
   renderedLyricsKey = "";
-  lyricsRenderGeneration += 1;
 }
 
 function romanizationAvailable() {
@@ -1897,8 +1820,6 @@ function renderLyricsScript() {
 
 function renderSettings() {
   const panel = document.querySelector<HTMLElement>("#settings-panel")!;
-  const overlay = document.querySelector<HTMLElement>("#overlay");
-  overlay?.classList.toggle("settings-open", settingsOpen);
   panel.hidden = !settingsOpen;
 
   document.querySelector<HTMLInputElement>("#opacity")!.value = String(
@@ -1955,7 +1876,6 @@ function applySettings() {
   const root = document.documentElement;
   const overlay = document.querySelector<HTMLElement>("#overlay");
   root.style.setProperty("--overlay-opacity", String(settings.opacity));
-  root.style.setProperty("--backdrop-blur", `${settings.blurIntensity * 0.2}px`);
   root.style.setProperty("--lyric-size-scale", String(settings.fontSize));
   root.style.setProperty("--line-spacing", `${settings.lineSpacing}em`);
   applyGradient();
@@ -1976,9 +1896,10 @@ async function syncSettingsAccent() {
     const media = await invoke<MediaState>("get_media_state");
     if (media.status === "Media session is starting") return;
     currentMedia = media;
-    renderedGradientKey = "";
     applyGradient();
-  } catch {}
+  } catch (error) {
+    console.warn("Unable to read the media state for the settings accent", error);
+  }
 }
 
 async function applyOverlayInteractivity() {
@@ -1997,7 +1918,7 @@ async function applyOverlayInteractivity() {
     appliedInteractivityKey = "";
   }
   if (isSettingsWindow) return;
-  await safeInvoke("set_always_on_top", { enabled: true });
+  await safeInvoke("set_always_on_top");
 
   await safeWindowAction(() => appWindow.setIgnoreCursorEvents(settings.clickThrough));
 }
@@ -2005,13 +1926,17 @@ async function applyOverlayInteractivity() {
 async function safeWindowAction(action: () => Promise<void> | undefined) {
   try {
     await action();
-  } catch {}
+  } catch (error) {
+    console.warn("Window action failed", error);
+  }
 }
 
 async function safeInvoke(command: string, args?: Record<string, unknown>) {
   try {
     await invoke(command, args);
-  } catch {}
+  } catch (error) {
+    console.warn(`Unable to run ${command}`, error);
+  }
 }
 
 function logSync(event: string, details: Record<string, unknown>) {

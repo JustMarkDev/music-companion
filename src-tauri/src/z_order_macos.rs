@@ -10,11 +10,10 @@ pub fn start_monitor(window: WebviewWindow) {
 }
 
 pub fn apply(window: &WebviewWindow) -> Result<(), String> {
-    let window = window.clone();
     let target = window.clone();
-    target
+    window
         .run_on_main_thread(move || {
-            let Ok(handle) = window.ns_window() else {
+            let Ok(handle) = target.ns_window() else {
                 eprintln!("[overlay] the overlay has no native window yet");
                 return;
             };

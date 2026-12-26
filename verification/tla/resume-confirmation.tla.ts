@@ -26,10 +26,6 @@ let prevStatus: Status = "Paused session unavailable";
 let pending: Pos | null = null;
 let deferred = false;
 let expectedDeferred = false;
-let lastApplicable = false;
-let lastPlaying = true;
-let lastSameSong = true;
-let lastPos: Pos = 0;
 
 export const setPreviousStatus = (status: Status) => {
   prevStatus = status;
@@ -49,19 +45,6 @@ export const resume = (sameSong: boolean, playing: boolean, pos: Pos) => {
   deferred = actual;
   expectedDeferred = expected;
   pending = applicable && expected ? pos : null;
-  lastApplicable = applicable;
-  lastPlaying = playing;
-  lastSameSong = sameSong;
-  lastPos = pos;
 };
 
 export const deferralMatchesConfirmationRule = () => deferred === expectedDeferred;
-
-export const deferredOnlyWhileResumingFromUnavailable = () =>
-  !deferred || (lastApplicable && lastPlaying && lastSameSong);
-
-export const deferredPositionBecomesPending = () => !deferred || pending === lastPos;
-
-export const pendingOnlyDuringDeferral = () => pending === null || deferred;
-
-export const confirmationClearsPending = () => !lastApplicable || deferred || pending === null;

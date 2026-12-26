@@ -4,10 +4,10 @@ compile_error!("Music Companion supports Windows and macOS only.");
 use serde::Serialize;
 use std::{
     sync::{
-        Mutex, OnceLock,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
@@ -41,7 +41,7 @@ mod persistent_backdrop;
 #[path = "backdrop_windows.rs"]
 mod persistent_backdrop;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MediaState {
     has_session: bool,
@@ -54,7 +54,6 @@ struct MediaState {
     position_ms: u64,
     duration_ms: Option<u64>,
     playback_rate: Option<f64>,
-    playing_session_count: u32,
 }
 
 #[tauri::command]
@@ -79,17 +78,8 @@ fn register_hotkey(
 impl MediaState {
     fn no_session(status: &str) -> Self {
         Self {
-            has_session: false,
-            is_playing: false,
             status: status.to_string(),
-            title: String::new(),
-            artist: String::new(),
-            album: String::new(),
-            source_app: String::new(),
-            position_ms: 0,
-            duration_ms: None,
-            playback_rate: None,
-            playing_session_count: 0,
+            ..Default::default()
         }
     }
 }
@@ -102,7 +92,7 @@ static LATEST_LYRICS_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::
 fn cancel_lyrics_requests(request_id: u64) {
     LATEST_LYRICS_REQUEST.fetch_max(request_id, Ordering::AcqRel);
 }
-static MEDIA_CACHE: OnceLock<Mutex<Option<MediaState>>> = OnceLock::new();
+static MEDIA_CACHE: Mutex<Option<MediaState>> = Mutex::new(None);
 const MEDIA_QUERY_WAIT: Duration = Duration::from_millis(650);
 
 #[tauri::command]
@@ -150,15 +140,11 @@ fn end_media_query(slot: &Mutex<Option<Instant>>, claimed_at: Instant) {
 }
 
 fn cached_media_state() -> Option<MediaState> {
-    MEDIA_CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()?
-        .clone()
+    MEDIA_CACHE.lock().ok()?.clone()
 }
 
 fn store_media_state(state: MediaState) {
-    if let Ok(mut cache) = MEDIA_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+    if let Ok(mut cache) = MEDIA_CACHE.lock() {
         *cache = Some(state);
     }
 }
@@ -190,11 +176,62 @@ fn retain_cached_media_when_session_disappears(
     cached
 }
 
+fn emit_media_change(app: &tauri::AppHandle, reason: &str) {
+    let _ = app.emit("media-state-changed", reason);
+}
+
+fn is_browser_app(app_id: &str) -> bool {
+    let app_id = app_id.to_ascii_lowercase();
+    [
+        "chrome",
+        "chromium",
+        "safari",
+        "edgemac",
+        "msedge",
+        "microsoftedge",
+        "firefox",
+        "308046b0af4a39cb",
+        "brave",
+        "opera",
+        "vivaldi",
+        "thebrowser",
+        "zen",
+        "librewolf",
+    ]
+    .iter()
+    .any(|browser| app_id.contains(browser))
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn current_timeline_position(
+    position_ms: u64,
+    reported_at_ms: Option<u64>,
+    now_ms: u64,
+    playback_rate: f64,
+    is_playing: bool,
+) -> u64 {
+    let Some(reported_at_ms) = reported_at_ms else {
+        return position_ms;
+    };
+    if !is_playing || reported_at_ms == 0 || !playback_rate.is_finite() || playback_rate <= 0.0 {
+        return position_ms;
+    }
+
+    let since_report_ms = now_ms.saturating_sub(reported_at_ms);
+    position_ms.saturating_add((since_report_ms as f64 * playback_rate).round() as u64)
+}
+
 #[cfg(test)]
 mod media_state_tests {
     use super::{
-        MEDIA_QUERY_STUCK_AFTER, MediaState, begin_media_query, end_media_query,
-        retain_cached_media_when_session_disappears,
+        MEDIA_QUERY_STUCK_AFTER, MediaState, begin_media_query, current_timeline_position,
+        end_media_query, retain_cached_media_when_session_disappears,
     };
     use std::{sync::Mutex, time::Instant};
 
@@ -226,7 +263,6 @@ mod media_state_tests {
             position_ms,
             duration_ms: Some(180_000),
             playback_rate: Some(1.0),
-            playing_session_count: 0,
         }
     }
 
@@ -266,6 +302,38 @@ mod media_state_tests {
 
         assert!(!retained.has_session);
         assert_eq!(retained.position_ms, reported.position_ms);
+    }
+
+    #[test]
+    fn advances_the_position_while_playing() {
+        assert_eq!(
+            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, true),
+            62_500
+        );
+    }
+
+    #[test]
+    fn keeps_the_reported_position_while_paused() {
+        assert_eq!(
+            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, false),
+            60_000
+        );
+    }
+
+    #[test]
+    fn keeps_the_reported_position_for_invalid_timeline_metadata() {
+        assert_eq!(
+            current_timeline_position(60_000, None, 102_500, 1.0, true),
+            60_000
+        );
+        assert_eq!(
+            current_timeline_position(60_000, Some(0), 102_500, 1.0, true),
+            60_000
+        );
+        assert_eq!(
+            current_timeline_position(60_000, Some(100_000), 102_500, f64::NAN, true),
+            60_000
+        );
     }
 }
 
@@ -323,14 +391,14 @@ fn set_start_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String
 }
 
 #[tauri::command]
-fn set_always_on_top(window: tauri::Window, enabled: bool) -> Result<(), String> {
+fn set_always_on_top(window: tauri::Window) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if enabled && let Some(overlay) = window.get_webview_window("main") {
+    if let Some(overlay) = window.get_webview_window("main") {
         return overlay_z_order::apply(&overlay);
     }
 
     window
-        .set_always_on_top(enabled)
+        .set_always_on_top(true)
         .map_err(|error| error.to_string())
 }
 

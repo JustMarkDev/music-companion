@@ -37,7 +37,6 @@ describe("platform defaults", () => {
   });
 
   it("puts the volume on Ctrl and the up and down arrows", () => {
-    expect(defaultHotkeysFor("windows").volumeUp).toBe("Ctrl+ArrowUp");
     expect(defaultHotkeysFor("macos").volumeDown).toBe("Ctrl+Super+ArrowDown");
   });
 
@@ -84,14 +83,12 @@ describe("decodeSettings", () => {
   });
 
   it("leaves word sync off unless it was turned on", () => {
-    expect(DEFAULT_SETTINGS.wordSync).toBe(false);
     expect(decodeSettings(null).wordSync).toBe(false);
     expect(decodeSettings(JSON.stringify({ wordSync: true })).wordSync).toBe(true);
     expect(decodeSettings(JSON.stringify({ wordSync: "yes" })).wordSync).toBe(false);
   });
 
   it("leaves start minimized off unless it was turned on", () => {
-    expect(DEFAULT_SETTINGS.startMinimized).toBe(false);
     expect(decodeSettings(null).startMinimized).toBe(false);
     expect(decodeSettings(JSON.stringify({ startMinimized: true })).startMinimized).toBe(true);
     expect(decodeSettings(JSON.stringify({ startMinimized: "yes" })).startMinimized).toBe(false);

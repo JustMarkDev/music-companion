@@ -3,6 +3,9 @@ use tauri::WebviewWindow;
 use windows::{
     Win32::{
         Foundation::HWND,
+        Graphics::Dwm::{
+            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
+        },
         System::LibraryLoader::{GetProcAddress, LoadLibraryA},
     },
     core::{BOOL, PCSTR},
@@ -11,8 +14,6 @@ use windows::{
 const WCA_ACCENT_POLICY: u32 = 0x13;
 const ACCENT_DISABLED: u32 = 0;
 const ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND: u32 = 4;
-const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-const DWMSBT_NONE: u32 = 1;
 
 #[repr(C)]
 struct AccentPolicy {
@@ -31,12 +32,17 @@ struct WindowCompositionAttributeData {
 
 type SetWindowCompositionAttribute =
     unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
-type DwmSetWindowAttribute = unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32;
 
-pub fn apply(window: &WebviewWindow, intensity: u8, material: &str) -> Result<(), String> {
+pub fn apply(window: &WebviewWindow, intensity: u8, _material: &str) -> Result<(), String> {
     let hwnd = window.hwnd().map_err(|error| error.to_string())?;
-    let _ = material;
-    let _ = set_dwm_backdrop(HWND(hwnd.0), DWMSBT_NONE);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd.0),
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &DWMSBT_NONE as *const _ as *const c_void,
+            mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+    };
     set_acrylic(HWND(hwnd.0), intensity)
 }
 
@@ -70,29 +76,6 @@ fn set_acrylic(hwnd: HWND, intensity: u8) -> Result<(), String> {
 
         if !set_window_composition_attribute(hwnd, &mut data).as_bool() {
             return Err("SetWindowCompositionAttribute rejected the backdrop".to_string());
-        }
-    }
-
-    Ok(())
-}
-
-fn set_dwm_backdrop(hwnd: HWND, backdrop_type: u32) -> Result<(), String> {
-    unsafe {
-        let dwmapi = LoadLibraryA(PCSTR(c"dwmapi.dll".as_ptr().cast()))
-            .map_err(|error| error.to_string())?;
-        let procedure = GetProcAddress(dwmapi, PCSTR(c"DwmSetWindowAttribute".as_ptr().cast()))
-            .ok_or_else(|| "DwmSetWindowAttribute is unavailable".to_string())?;
-        let set_window_attribute: DwmSetWindowAttribute = mem::transmute(procedure);
-        let result = set_window_attribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop_type as *const _ as *const c_void,
-            mem::size_of::<u32>() as u32,
-        );
-        if result < 0 {
-            return Err(format!(
-                "DwmSetWindowAttribute failed with HRESULT {result:#x}"
-            ));
         }
     }
 

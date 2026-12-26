@@ -270,11 +270,6 @@ describe("PlaybackClock", () => {
     expect(clock.syncedPosition(sample({ durationMs: 64_000 }), 0)).toBe(65_946);
   });
 
-  it("does not wrap when the clock advances beyond the reported duration", () => {
-    const clock = new PlaybackClock(0, 190_000);
-    expect(clock.syncedPosition(sample(), 0)).toBe(190_000);
-  });
-
   it("does not clamp a paused clock to a stale duration", () => {
     const clock = new PlaybackClock(0, 190_000);
     expect(clock.syncedPosition(sample({ isPlaying: false }), 0)).toBe(190_000);

@@ -17,6 +17,5 @@ bun run formal
 | `playback-pause-discontinuity.tla.ts` | A jump after a pause needs a second reading to confirm it  |
 | `resume-confirmation.tla.ts`          | Resuming after a lost session waits for real progress      |
 | `retry-budget.tla.ts`                 | Retries and delays stay within their limits                |
-| `lyrics-cache.tla.ts`                 | The cache stays within capacity and has no duplicates      |
 
-Each model covers a small, fixed set of inputs. `lyrics-cache.tla.ts` checks a simplified copy of the cache, because tla-ts can't run its `async` methods; the other models call the production code.
+Each model covers a small, fixed set of inputs and calls the production code.

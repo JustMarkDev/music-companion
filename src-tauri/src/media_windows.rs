@@ -1,10 +1,10 @@
-use super::MediaState;
+use super::{
+    MediaState, current_timeline_position, emit_media_change, is_browser_app, unix_now_ms,
+};
 use std::{
     cmp::Reverse,
-    sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
 };
-use tauri::Emitter;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
@@ -18,15 +18,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 const WINDOWS_EPOCH_OFFSET_MS: u64 = 11_644_473_600_000;
-static SELECTED_SESSION: OnceLock<Mutex<Option<GlobalSystemMediaTransportControlsSession>>> =
-    OnceLock::new();
-
-struct SessionSubscription {
-    session: GlobalSystemMediaTransportControlsSession,
-    _media_properties_token: i64,
-    _playback_info_token: i64,
-    _timeline_properties_token: i64,
-}
+static SELECTED_SESSION: Mutex<Option<GlobalSystemMediaTransportControlsSession>> =
+    Mutex::new(None);
 
 pub fn start_event_monitor(app: tauri::AppHandle) {
     std::thread::spawn(move || {
@@ -40,7 +33,9 @@ pub fn shutdown() {}
 
 fn run_event_monitor(app: tauri::AppHandle) -> windows::core::Result<()> {
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
-    let subscriptions = Arc::new(Mutex::new(Vec::<SessionSubscription>::new()));
+    let subscriptions = Arc::new(Mutex::new(
+        Vec::<GlobalSystemMediaTransportControlsSession>::new(),
+    ));
     subscribe_to_sessions(&manager, &app, &subscriptions)?;
 
     let current_app = app.clone();
@@ -76,35 +71,34 @@ fn run_event_monitor(app: tauri::AppHandle) -> windows::core::Result<()> {
 fn subscribe_to_sessions(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     app: &tauri::AppHandle,
-    subscriptions: &Arc<Mutex<Vec<SessionSubscription>>>,
+    subscriptions: &Arc<Mutex<Vec<GlobalSystemMediaTransportControlsSession>>>,
 ) -> windows::core::Result<()> {
     let sessions = manager.GetSessions()?;
     let live = (0..sessions.Size()?)
         .filter_map(|index| sessions.GetAt(index).ok())
         .collect::<Vec<_>>();
     if let Ok(mut items) = subscriptions.lock() {
-        items.retain(|item| live.contains(&item.session));
+        items.retain(|item| live.contains(item));
     }
     for session in live {
         if subscriptions
             .lock()
-            .is_ok_and(|items| items.iter().any(|item| item.session == session))
+            .is_ok_and(|items| items.iter().any(|item| item == &session))
         {
             continue;
         }
 
         let media_app = app.clone();
-        let media_properties_token =
-            session.MediaPropertiesChanged(&TypedEventHandler::<
-                GlobalSystemMediaTransportControlsSession,
-                MediaPropertiesChangedEventArgs,
-            >::new(move |_, _| {
-                emit_media_change(&media_app, "media-properties");
-                Ok(())
-            }))?;
+        session.MediaPropertiesChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            MediaPropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            emit_media_change(&media_app, "media-properties");
+            Ok(())
+        }))?;
 
         let playback_app = app.clone();
-        let playback_info_token = session.PlaybackInfoChanged(&TypedEventHandler::<
+        session.PlaybackInfoChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSession,
             PlaybackInfoChangedEventArgs,
         >::new(move |_, _| {
@@ -113,29 +107,19 @@ fn subscribe_to_sessions(
         }))?;
 
         let timeline_app = app.clone();
-        let timeline_properties_token =
-            session.TimelinePropertiesChanged(&TypedEventHandler::<
-                GlobalSystemMediaTransportControlsSession,
-                TimelinePropertiesChangedEventArgs,
-            >::new(move |_, _| {
-                emit_media_change(&timeline_app, "timeline-properties");
-                Ok(())
-            }))?;
+        session.TimelinePropertiesChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            TimelinePropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            emit_media_change(&timeline_app, "timeline-properties");
+            Ok(())
+        }))?;
 
         if let Ok(mut items) = subscriptions.lock() {
-            items.push(SessionSubscription {
-                session,
-                _media_properties_token: media_properties_token,
-                _playback_info_token: playback_info_token,
-                _timeline_properties_token: timeline_properties_token,
-            });
+            items.push(session);
         }
     }
     Ok(())
-}
-
-fn emit_media_change(app: &tauri::AppHandle, reason: &str) {
-    let _ = app.emit("media-state-changed", reason);
 }
 
 pub fn send_transport_control(
@@ -220,7 +204,6 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
     let sessions = manager.GetSessions()?;
 
     let mut available = Vec::new();
-    let mut playing_count = 0;
     for index in 0..sessions.Size()? {
         let Ok(session) = sessions.GetAt(index) else {
             continue;
@@ -237,9 +220,6 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
             .unwrap_or_default();
         if is_game_session(&source_app, &metadata) {
             continue;
-        }
-        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-            playing_count += 1;
         }
         available.push(AvailableSession {
             session,
@@ -292,10 +272,11 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         .PlaybackRate()
         .ok()
         .and_then(|value| value.Value().ok());
+    let last_updated_ticks = timeline.LastUpdatedTime()?.ticks();
     let position_ms = current_timeline_position(
         timeline_position_ms,
-        timeline.LastUpdatedTime()?.ticks(),
-        windows_now_ms(),
+        (last_updated_ticks > 0).then(|| last_updated_ticks as u64 / 10_000),
+        unix_now_ms().saturating_add(WINDOWS_EPOCH_OFFSET_MS),
         playback_rate.unwrap_or(1.0),
         status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
     );
@@ -311,7 +292,6 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
         position_ms,
         duration_ms: (end_ms > 0).then_some(end_ms),
         playback_rate,
-        playing_session_count: playing_count,
     })
 }
 
@@ -460,15 +440,11 @@ fn observe_playback(
 }
 
 fn selected_session() -> Option<GlobalSystemMediaTransportControlsSession> {
-    SELECTED_SESSION
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()?
-        .clone()
+    SELECTED_SESSION.lock().ok()?.clone()
 }
 
 fn store_selected_session(session: Option<GlobalSystemMediaTransportControlsSession>) {
-    if let Ok(mut selected) = SELECTED_SESSION.get_or_init(|| Mutex::new(None)).lock() {
+    if let Ok(mut selected) = SELECTED_SESSION.lock() {
         *selected = session;
     }
 }
@@ -519,55 +495,11 @@ fn is_game_session(app_id: &str, metadata: &SessionMetadata) -> bool {
             .any(|part| part == title.as_str())
 }
 
-fn is_browser_app(app_id: &str) -> bool {
-    let app_id = app_id.to_ascii_lowercase();
-    [
-        "chrome",
-        "chromium",
-        "msedge",
-        "microsoftedge",
-        "firefox",
-        "308046b0af4a39cb",
-        "brave",
-        "opera",
-        "vivaldi",
-        "zen",
-        "librewolf",
-    ]
-    .iter()
-    .any(|browser| app_id.contains(browser))
-}
-
 fn timespan_to_ms(value: windows::Foundation::TimeSpan) -> u64 {
     if value.duration <= 0 {
         return 0;
     }
     (value.duration / 10_000) as u64
-}
-
-fn windows_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-        .saturating_add(WINDOWS_EPOCH_OFFSET_MS)
-}
-
-fn current_timeline_position(
-    position_ms: u64,
-    last_updated_ticks: i64,
-    now_ms: u64,
-    playback_rate: f64,
-    is_playing: bool,
-) -> u64 {
-    if !is_playing || last_updated_ticks <= 0 || !playback_rate.is_finite() || playback_rate <= 0.0
-    {
-        return position_ms;
-    }
-
-    let last_updated_ms = last_updated_ticks as u64 / 10_000;
-    let elapsed_ms = now_ms.saturating_sub(last_updated_ms);
-    position_ms.saturating_add((elapsed_ms as f64 * playback_rate).round() as u64)
 }
 
 #[cfg(test)]
@@ -810,7 +742,7 @@ mod tests {
     #[test]
     fn advances_the_position_while_playing() {
         assert_eq!(
-            current_timeline_position(60_000, 1_000_000_000, 102_500, 1.0, true),
+            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, true),
             62_500
         );
     }
@@ -818,27 +750,19 @@ mod tests {
     #[test]
     fn keeps_the_reported_position_while_paused() {
         assert_eq!(
-            current_timeline_position(60_000, 1_000_000_000, 102_500, 1.0, false),
+            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, false),
             60_000
-        );
-    }
-
-    #[test]
-    fn keeps_advancing_past_a_stale_track_duration() {
-        assert_eq!(
-            current_timeline_position(179_000, 1_000_000_000, 105_000, 1.0, true),
-            184_000
         );
     }
 
     #[test]
     fn keeps_the_reported_position_for_invalid_timeline_metadata() {
         assert_eq!(
-            current_timeline_position(60_000, 0, 102_500, 1.0, true),
+            current_timeline_position(60_000, None, 102_500, 1.0, true),
             60_000
         );
         assert_eq!(
-            current_timeline_position(60_000, 1_000_000_000, 102_500, f64::NAN, true,),
+            current_timeline_position(60_000, Some(100_000), 102_500, f64::NAN, true),
             60_000
         );
     }

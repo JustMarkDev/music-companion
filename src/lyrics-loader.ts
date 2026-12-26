@@ -13,7 +13,7 @@ export type LyricsQuery = {
   durationMs: number | null;
 };
 
-export type LyricsLoad =
+type LyricsLoad =
   | { status: "stale" }
   | { status: "cached"; result: LyricsResult | null }
   | { status: "fetched"; result: LyricsResult | null }

@@ -1,4 +1,4 @@
-import type { LyricsMode } from "./lyrics";
+import { collapseWhitespace, type LyricsMode } from "./lyrics";
 
 export const FEEDBACK_ISSUES_URL = "https://github.com/JustMarkDev/music-companion/issues/new";
 
@@ -44,7 +44,7 @@ function formatLength(durationMs: number | null) {
 }
 
 function inline(value: string) {
-  return value.replace(/\s+/g, " ").trim() || "unknown";
+  return collapseWhitespace(value) || "unknown";
 }
 
 export function buildFeedbackIssue(report: FeedbackReport) {

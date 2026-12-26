@@ -25,7 +25,6 @@ export const icons = {
   bars3: outlineIcon(paths.bars3),
   arrowPath: outlineIcon(paths.arrowPath),
   exclamationTriangle: outlineIcon(paths.exclamationTriangle),
-  checkCircle: outlineIcon(paths.checkCircle),
   swatch: outlineIcon(paths.swatch),
   musicalNote: outlineIcon(paths.musicalNote),
   keyboard: outlineIcon(paths.keyboard),

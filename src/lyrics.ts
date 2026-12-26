@@ -1,8 +1,7 @@
 import type { LyricsScript } from "./settings";
 
-export const PLAYBACK_VARIANT_TOLERANCE_MS = 3_000;
+const PLAYBACK_VARIANT_TOLERANCE_MS = 3_000;
 const INTRODUCTION_THRESHOLD_MS = 3_000;
-const MIN_LINE_DURATION_MS = 320;
 const INSTRUMENTAL_BREAK_ICON = "♪";
 const CARRY_OVER_TOLERANCE_MS = 3_000;
 
@@ -13,7 +12,7 @@ export type LyricSegment = {
   reading?: string;
 };
 
-export type LyricsLineText = {
+type LyricsLineText = {
   segments: LyricSegment[];
   background?: LyricSegment[];
 };
@@ -38,9 +37,7 @@ export type LyricsResult = {
 
 export type LyricLine = {
   timeMs: number;
-  endTimeMs: number;
   text: string;
-  words: string[];
   voice: number;
   segments?: LyricSegment[];
   background?: LyricSegment[];
@@ -62,25 +59,17 @@ type MediaMetadata = {
   durationMs: number | null;
 };
 
-export type LyricsDisplay = {
+type LyricsDisplay = {
   lines: LyricLine[];
   mode: LyricsMode;
   notice: string;
 };
 
-export type LyricsEmptyState = {
-  title: string;
-};
-
-export function lyricsEmptyState(mode: "error" | "missing"): LyricsEmptyState {
-  return { title: mode === "error" ? "Unable to search for lyrics." : "No lyrics found." };
-}
-
 export function playbackVariant(media: MediaMetadata): PlaybackVariant | null {
   if (!media.hasSession || !media.title) return null;
   const metadata = normalizeLyricsMetadata(media);
   return {
-    metadataKey: `${normalizeTrackField(metadata.artist)}::${normalizeTrackField(metadata.title)}`,
+    metadataKey: `${foldLineText(metadata.artist)}::${foldLineText(metadata.title)}`,
     durationMs: validDuration(media.durationMs),
   };
 }
@@ -140,11 +129,6 @@ export function normalizeLyricsMetadata(media: Pick<MediaMetadata, "artist" | "t
   return { artist: titleArtist, title: songTitle };
 }
 
-export function normalizeDisplayMetadata(media: Pick<MediaMetadata, "artist" | "title">) {
-  const metadata = normalizeLyricsMetadata(media);
-  return { ...metadata, title: normalizeLyricsTitle(metadata.title) };
-}
-
 export function getLocalLyricsNotice(title: string): string | null {
   if (/\binstrumental\b/i.test(title)) return "Instrumental";
 
@@ -170,26 +154,17 @@ export function selectLyricsDisplay(
   result: LyricsResult | null,
   title: string,
   script: LyricsScript,
-  fallbackNotice: string | null = null,
 ): LyricsDisplay {
-  const currentNotice = fallbackNotice ?? getLocalLyricsNotice(title);
-  const variantFallback = currentNotice === "Instrumental" ? null : currentNotice;
-
   if (!result || result.lines.length === 0) {
-    if (currentNotice === "Instrumental") {
-      return { lines: [], mode: "instrumental", notice: "Instrumental" };
-    }
-    return {
-      lines: [],
-      mode: variantFallback ? "excluded" : "missing",
-      notice: variantFallback ?? "",
-    };
+    const notice = getLocalLyricsNotice(title);
+    const mode = notice === "Instrumental" ? "instrumental" : notice ? "excluded" : "missing";
+    return { lines: [], mode, notice: notice ?? "" };
   }
 
   return { lines: buildLines(result, script), mode: "synced", notice: "" };
 }
 
-export const ACTIVE_LINE_BACKWARD_MARGIN_MS = 200;
+const ACTIVE_LINE_BACKWARD_MARGIN_MS = 200;
 
 export function resolveActiveLineIndex(
   lines: Pick<LyricLine, "timeMs">[],
@@ -211,7 +186,7 @@ export function resolveActiveLineIndex(
   return currentIndex;
 }
 
-export const WORD_PROGRESS_BACKWARD_MARGIN_MS = 500;
+const WORD_PROGRESS_BACKWARD_MARGIN_MS = 500;
 
 export function resolveWordPosition(positionMs: number, shownMs: number, isPlaying: boolean) {
   const behind = shownMs - positionMs;
@@ -254,10 +229,6 @@ export function hasRomanization(result: LyricsResult | null | undefined) {
           foldLineText(joinSegments(line.segments)),
     ),
   );
-}
-
-export function hasTranslation(result: LyricsResult | null | undefined) {
-  return Boolean(result?.lines.some((line) => line.translation));
 }
 
 export function carryOverTracks(synced: LyricsResult, previous: LyricsResult | null | undefined) {
@@ -323,16 +294,16 @@ function nearestLine(startMs: number, lines: LyricsResultLine[]) {
   return nearest;
 }
 
+export function collapseWhitespace(value: string) {
+  return value.replace(/\s+/g, " ").trim();
+}
+
 function joinSegments(segments: LyricSegment[]) {
-  return segments
-    .map((segment) => segment.text)
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim();
+  return collapseWhitespace(segments.map((segment) => segment.text).join(""));
 }
 
 function foldLineText(value: string) {
-  return value.replace(/\s+/g, " ").trim().toLowerCase();
+  return collapseWhitespace(value).toLowerCase();
 }
 
 export function isLatinOnlyLine(value: string) {
@@ -466,9 +437,7 @@ function buildLines(result: LyricsResult, script: LyricsScript): LyricLine[] {
   if (first.timeMs > INTRODUCTION_THRESHOLD_MS) {
     lines.unshift({
       timeMs: 0,
-      endTimeMs: first.timeMs,
       text: INSTRUMENTAL_BREAK_ICON,
-      words: [],
       voice: 0,
     });
   }
@@ -525,9 +494,7 @@ function createLyricLine(
   const pairing = script === "both" && wordTimed;
   const lyricLine: LyricLine = {
     timeMs: line.startMs,
-    endTimeMs: Math.max(line.endMs, line.startMs + MIN_LINE_DURATION_MS),
     text: text || INSTRUMENTAL_BREAK_ICON,
-    words: text.match(/\S+/g) ?? [],
     voice: line.voice,
   };
   if (wordTimed && segments.length > 0) {
@@ -565,7 +532,6 @@ const VIDEO_KIND = new Set([
   "visualizer",
   "visualiser",
   "mv",
-  "m/v",
   "clip",
 ]);
 const VIDEO_FILLER = new Set([
@@ -590,7 +556,6 @@ const VIDEO_FILLER = new Set([
   "and",
   "&",
   "+",
-  "/",
   "|",
   "hd",
   "hq",
@@ -706,18 +671,14 @@ function isSameChannel(titleArtist: string, channelArtist: string) {
   const [short, long] =
     left.length < right.length ? [titleArtist, channelArtist] : [channelArtist, titleArtist];
   const words = (value: string) =>
-    ` ${normalizeTrackField(value)
+    ` ${foldLineText(value)
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim()} `;
   return Math.min(left.length, right.length) >= 3 && words(long).includes(words(short));
 }
 
 function normalizeArtistComparison(artist: string) {
-  return normalizeTrackField(artist).replace(/[^\p{L}\p{N}]/gu, "");
-}
-
-function normalizeTrackField(value: string) {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
+  return foldLineText(artist).replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 function validDuration(value: number | null) {

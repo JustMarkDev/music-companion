@@ -23,8 +23,6 @@ export const setRight = (metadataKey: Key, durationMs: Dur) => {
 export const cachedMatchIsSymmetric = () =>
   isSameCachedVariant(left, right) === isSameCachedVariant(right, left);
 
-export const cachedMatchIsReflexive = () => isSameCachedVariant(left, left);
-
 export const cachedMatchImpliesSameSong = () =>
   !isSameCachedVariant(left, right) || isSameSong(left, right);
 
@@ -34,13 +32,6 @@ export const knownDurationsAgreeOnNewVariant = () => {
   if (left.durationMs === null || right.durationMs === null) return true;
   return startsNewPlaybackVariant(left, right) === !isSameCachedVariant(left, right);
 };
-
-export const newVariantImpliesSongChange = () =>
-  !startsNewPlaybackVariant(left, right) ||
-  left.metadataKey !== right.metadataKey ||
-  left.durationMs === null ||
-  right.durationMs === null ||
-  Math.abs(left.durationMs - right.durationMs) > 3000;
 
 export const newVariantOnlyForKnownLargerDuration = () => {
   if (left.metadataKey !== right.metadataKey || right.durationMs === null) {

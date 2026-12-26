@@ -1,7 +1,5 @@
 import type { Language } from "./settings";
 
-export type { Language };
-
 export const LANGUAGES: { value: Language; label: string }[] = [
   { value: "en", label: "English" },
   { value: "it", label: "Italiano" },
@@ -51,12 +49,6 @@ export const ITALIAN: Record<string, string> = {
   "Change with every song": "Cambia a ogni brano",
   "Picks a fresh colour for each track": "Sceglie un colore nuovo per ogni traccia",
   "Overlay glass": "Vetro dell'overlay",
-  Acrylic: "Acrilico",
-  "Live frosted-glass blur of windows behind the overlay.":
-    "Sfocatura a vetro smerigliato, in tempo reale, delle finestre dietro l'overlay.",
-  Mica: "Mica",
-  "Efficient opaque backdrop tinted from your desktop wallpaper.":
-    "Sfondo opaco ed efficiente, colorato dallo sfondo del desktop.",
   Clear: "Chiaro",
   "Lightly frosted glass that reveals more of the windows behind the overlay.":
     "Vetro leggermente smerigliato che lascia vedere di più le finestre dietro l'overlay.",
@@ -143,10 +135,6 @@ let current: Language = "en";
 export function setLanguage(language: Language) {
   current = language;
   if (typeof document !== "undefined") document.documentElement.lang = language;
-}
-
-export function currentLanguage() {
-  return current;
 }
 
 export function t(text: string, values: Record<string, string | number> = {}) {

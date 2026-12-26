@@ -1,4 +1,6 @@
-use super::MediaState;
+use super::{
+    MediaState, current_timeline_position, emit_media_change, is_browser_app, unix_now_ms,
+};
 use std::{
     collections::HashSet,
     io::{BufRead, BufReader, Read},
@@ -6,9 +8,8 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::{Mutex, OnceLock},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use tauri::Emitter;
 
 const COMMAND_TOGGLE_PLAY_PAUSE: &str = "2";
 const COMMAND_NEXT_TRACK: &str = "4";
@@ -160,8 +161,8 @@ fn adapter_command<'a>(
 
 pub fn start_event_monitor(app: tauri::AppHandle) {
     match backend() {
-        Backend::Adapter(_) => {
-            thread::spawn(move || run_adapter_stream(app));
+        Backend::Adapter(paths) => {
+            thread::spawn(move || run_adapter_stream(app, paths));
         }
         Backend::AppleScript => {
             thread::spawn(move || run_applescript_poll(app));
@@ -211,11 +212,7 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-fn run_adapter_stream(app: tauri::AppHandle) {
-    let Backend::Adapter(paths) = backend() else {
-        return;
-    };
-
+fn run_adapter_stream(app: tauri::AppHandle, paths: &'static AdapterPaths) {
     loop {
         let spawned = Command::new("/bin/sh")
             .arg("-c")
@@ -233,12 +230,7 @@ fn run_adapter_stream(app: tauri::AppHandle) {
             }
         };
 
-        let Some(stdout) = child.stdout.take() else {
-            eprintln!("[media] the MediaRemote stream produced no output pipe");
-            let _ = child.kill();
-            thread::sleep(STREAM_RESTART_DELAY);
-            continue;
-        };
+        let stdout = child.stdout.take().expect("stdout is piped");
 
         if let Ok(mut slot) = STREAM_CHILD.lock()
             && let Some(mut previous) = slot.replace(child)
@@ -281,10 +273,6 @@ fn run_applescript_poll(app: tauri::AppHandle) {
     }
 }
 
-fn emit_media_change(app: &tauri::AppHandle, reason: &str) {
-    let _ = app.emit("media-state-changed", reason);
-}
-
 pub fn current_media_state() -> Result<MediaState, String> {
     match backend() {
         Backend::Adapter(paths) => {
@@ -296,35 +284,12 @@ pub fn current_media_state() -> Result<MediaState, String> {
 }
 
 fn scripted_override(reported: &MediaState) -> Option<MediaState> {
-    if reported.is_playing || (reported.has_session && !is_browser(&reported.source_app)) {
+    if reported.is_playing || (reported.has_session && !is_browser_app(&reported.source_app)) {
         return None;
     }
     applescript_media_state()
         .ok()
-        .filter(|scripted| prefers_scripted(reported, scripted))
-}
-
-fn prefers_scripted(reported: &MediaState, scripted: &MediaState) -> bool {
-    scripted.has_session && !reported.is_playing
-}
-
-fn is_browser(bundle_id: &str) -> bool {
-    let bundle_id = bundle_id.to_ascii_lowercase();
-    [
-        "chrome",
-        "chromium",
-        "safari",
-        "edgemac",
-        "firefox",
-        "brave",
-        "opera",
-        "vivaldi",
-        "thebrowser",
-        "zen-browser",
-        "librewolf",
-    ]
-    .iter()
-    .any(|browser| bundle_id.contains(browser))
+        .filter(|scripted| scripted.has_session)
 }
 
 fn adapter_media_state(paths: &AdapterPaths) -> Result<MediaState, String> {
@@ -350,7 +315,7 @@ fn adapter_media_state(paths: &AdapterPaths) -> Result<MediaState, String> {
     let info: serde_json::Value = serde_json::from_str(payload)
         .map_err(|error| format!("unable to parse the now playing session: {error}"))?;
 
-    Ok(media_state_from_adapter(&info, now_epoch_ms()))
+    Ok(media_state_from_adapter(&info, unix_now_ms()))
 }
 
 fn media_state_from_adapter(info: &serde_json::Value, now_ms: u64) -> MediaState {
@@ -389,26 +354,7 @@ fn media_state_from_adapter(info: &serde_json::Value, now_ms: u64) -> MediaState
         ),
         duration_ms: duration_ms.filter(|duration| *duration > 0),
         playback_rate,
-        playing_session_count: u32::from(is_playing),
     }
-}
-
-fn current_timeline_position(
-    elapsed_ms: u64,
-    reported_at_ms: Option<u64>,
-    now_ms: u64,
-    playback_rate: f64,
-    is_playing: bool,
-) -> u64 {
-    let Some(reported_at_ms) = reported_at_ms else {
-        return elapsed_ms;
-    };
-    if !is_playing || reported_at_ms == 0 || !playback_rate.is_finite() || playback_rate <= 0.0 {
-        return elapsed_ms;
-    }
-
-    let since_report_ms = now_ms.saturating_sub(reported_at_ms);
-    elapsed_ms.saturating_add((since_report_ms as f64 * playback_rate).round() as u64)
 }
 
 fn playback_status(is_playing: bool) -> String {
@@ -425,13 +371,6 @@ fn string_field(info: &serde_json::Value, key: &str) -> String {
 fn micros_field(info: &serde_json::Value, key: &str) -> Option<u64> {
     let value = info.get(key)?.as_f64()?;
     (value.is_finite() && value >= 0.0).then_some(value.round() as u64)
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 pub fn send_transport_control(
@@ -468,7 +407,8 @@ fn volume_script(step: i32) -> String {
         "set level to (output volume of (get volume settings)) + ({step})\n\
          if level > 100 then set level to 100\n\
          if level < 0 then set level to 0\n\
-         set volume output volume level"
+         set volume output volume level\n\
+         return \"ok\""
     )
 }
 
@@ -540,15 +480,11 @@ fn scripted_player_state(player: &ScriptedPlayer) -> Option<MediaState> {
     };
 
     let is_playing = status.eq_ignore_ascii_case("playing");
-    let duration_ms = duration
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && *value > 0.0)
+    let duration_ms = parse_script_number(duration)
+        .filter(|value| *value > 0.0)
         .map(|value| (value / player.duration_divisor).round() as u64);
-    let position_ms = position
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && *value >= 0.0)
+    let position_ms = parse_script_number(position)
+        .filter(|value| *value >= 0.0)
         .map(|value| (value * 1_000.0).round() as u64)
         .unwrap_or(0);
 
@@ -563,8 +499,16 @@ fn scripted_player_state(player: &ScriptedPlayer) -> Option<MediaState> {
         position_ms,
         duration_ms,
         playback_rate: is_playing.then_some(1.0),
-        playing_session_count: u32::from(is_playing),
     })
+}
+
+fn parse_script_number(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 fn now_playing_script(player: &str) -> String {
@@ -647,8 +591,8 @@ fn run_applescript(script: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        UNIT_SEPARATOR, current_timeline_position, is_browser, media_state_from_adapter,
-        now_playing_script, prefers_scripted, volume_script,
+        UNIT_SEPARATOR, is_browser_app, media_state_from_adapter, now_playing_script,
+        parse_script_number, volume_script,
     };
     use std::{
         process::Command,
@@ -662,13 +606,20 @@ mod tests {
         assert!(up.contains("+ (6)"), "{up}");
         assert!(up.contains("if level > 100 then set level to 100"));
         assert!(up.contains("if level < 0 then set level to 0"));
+        assert!(up.contains("return \"ok\""));
         assert!(volume_script(-6).contains("+ (-6)"));
         let compiled = Command::new("/usr/bin/osacompile")
             .args(["-e", &up, "-o", "/dev/null"])
-            .output();
-        if let Ok(output) = compiled {
-            assert!(output.status.success() || cfg!(not(target_os = "macos")));
-        }
+            .output()
+            .unwrap();
+        assert!(compiled.status.success());
+    }
+
+    #[test]
+    fn a_decimal_comma_from_applescript_is_read() {
+        assert_eq!(parse_script_number(" 62,5 "), Some(62.5));
+        assert_eq!(parse_script_number("62.5"), Some(62.5));
+        assert_eq!(parse_script_number("62"), Some(62.0));
     }
 
     #[test]
@@ -678,68 +629,11 @@ mod tests {
             "com.apple.Safari",
             "org.mozilla.firefox",
         ] {
-            assert!(is_browser(browser), "{browser}");
+            assert!(is_browser_app(browser), "{browser}");
         }
         for player in ["com.spotify.client", "com.apple.Music", "com.tidal.desktop"] {
-            assert!(!is_browser(player), "{player}");
+            assert!(!is_browser_app(player), "{player}");
         }
-    }
-
-    #[test]
-    fn a_playing_browser_is_not_replaced_by_a_scriptable_player() {
-        let browser = |is_playing| super::MediaState {
-            is_playing,
-            ..media_state_from_adapter(
-                &serde_json::json!({
-                    "title": "Song",
-                    "artist": "Artist",
-                    "bundleIdentifier": "com.google.Chrome",
-                    "playing": is_playing,
-                }),
-                0,
-            )
-        };
-        let scripted = |is_playing| super::MediaState {
-            is_playing,
-            ..browser(false)
-        };
-
-        assert!(!prefers_scripted(&browser(true), &scripted(true)));
-        assert!(!prefers_scripted(&browser(true), &scripted(false)));
-        assert!(prefers_scripted(&browser(false), &scripted(true)));
-        assert!(prefers_scripted(&browser(false), &scripted(false)));
-    }
-
-    #[test]
-    fn advances_the_position_while_playing() {
-        assert_eq!(
-            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, true),
-            62_500
-        );
-    }
-
-    #[test]
-    fn keeps_the_reported_position_while_paused() {
-        assert_eq!(
-            current_timeline_position(60_000, Some(100_000), 102_500, 1.0, false),
-            60_000
-        );
-    }
-
-    #[test]
-    fn keeps_the_reported_position_for_invalid_timeline_metadata() {
-        assert_eq!(
-            current_timeline_position(60_000, None, 102_500, 1.0, true),
-            60_000
-        );
-        assert_eq!(
-            current_timeline_position(60_000, Some(0), 102_500, 1.0, true),
-            60_000
-        );
-        assert_eq!(
-            current_timeline_position(60_000, Some(100_000), 102_500, f64::NAN, true),
-            60_000
-        );
     }
 
     #[test]
@@ -766,7 +660,6 @@ mod tests {
         assert_eq!(state.source_app, "com.spotify.client");
         assert_eq!(state.duration_ms, Some(267_021));
         assert_eq!(state.position_ms, 62_500);
-        assert_eq!(state.playing_session_count, 1);
     }
 
     #[test]
@@ -794,7 +687,6 @@ mod tests {
         assert_eq!(state.status, "Paused");
         assert_eq!(state.position_ms, 60_000);
         assert_eq!(state.playback_rate, None);
-        assert_eq!(state.playing_session_count, 0);
     }
 
     #[test]

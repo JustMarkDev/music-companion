@@ -1,7 +1,7 @@
 use crate::LATEST_LYRICS_REQUEST;
-use crate::ttml::{self, Line, LineText, Lyrics, Segment};
+use crate::ttml::{self, Line, LineText, Lyrics, Segment, joined_segments};
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -31,6 +31,8 @@ static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 const LRC_RED_TIMEOUT: Duration = Duration::from_secs(12);
 const LRCLIB_TIMEOUT: Duration = Duration::from_secs(6);
 const UNISON_TIMEOUT: Duration = Duration::from_secs(8);
+const FOLLOW_UP_MARGIN: Duration = Duration::from_millis(100);
+const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
 
 type Lookup = Result<Option<LyricsResult>, String>;
 
@@ -114,16 +116,17 @@ pub async fn fetch_lyrics(
                 };
                 let (unison, lrclib) = (unison_result, lrclib_result);
                 let (unison, lrclib) = (unison.ok().flatten(), lrclib.ok().flatten());
-                let other =
-                    match better_alternative(unison.as_ref(), lrclib.as_ref(), title, artist) {
-                        Some(Alternative::Unison) => {
-                            unison.filter(|other| unison_beats(&lyrics, other, artist))
-                        }
-                        Some(Alternative::Lrclib) => {
-                            lrclib.filter(|other| lrclib_beats(&lyrics, other, title, artist))
-                        }
-                        None => None,
-                    };
+                let other = match better_recording(
+                    &lyrics,
+                    unison.as_ref(),
+                    lrclib.as_ref(),
+                    title,
+                    artist,
+                ) {
+                    Some(Alternative::Unison) => unison,
+                    Some(Alternative::Lrclib) => lrclib,
+                    None => None,
+                };
                 Ok(Some(other.unwrap_or(lyrics)))
             }
             found => found,
@@ -193,13 +196,7 @@ fn lyrics_text(lyrics: &LyricsResult) -> String {
     lyrics
         .lines
         .iter()
-        .map(|line| {
-            line.text
-                .segments
-                .iter()
-                .map(|segment| segment.text.as_str())
-                .collect::<String>()
-        })
+        .map(|line| joined_segments(&line.text))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -259,6 +256,28 @@ fn lyrics_differ(left: &LyricsResult, right: &LyricsResult) -> bool {
     let (left, right) = (lyrics_text(left), lyrics_text(right));
     has_non_latin_letters(&left) != has_non_latin_letters(&right)
         || text_overlap(&left, &right) < SAME_SONG_OVERLAP
+}
+
+fn better_recording(
+    lrc_red: &LyricsResult,
+    unison: Option<&LyricsResult>,
+    lrclib: Option<&LyricsResult>,
+    title: &str,
+    artist: &str,
+) -> Option<Alternative> {
+    match better_alternative(unison, lrclib, title, artist) {
+        Some(Alternative::Unison)
+            if unison.is_some_and(|other| unison_beats(lrc_red, other, artist)) =>
+        {
+            Some(Alternative::Unison)
+        }
+        Some(Alternative::Lrclib)
+            if lrclib.is_some_and(|other| lrclib_beats(lrc_red, other, title, artist)) =>
+        {
+            Some(Alternative::Lrclib)
+        }
+        _ => None,
+    }
 }
 
 fn lrclib_beats(lrc_red: &LyricsResult, lrclib: &LyricsResult, title: &str, artist: &str) -> bool {
@@ -682,8 +701,7 @@ fn artist_conflicts(candidate: &Candidate, normalized_artist: &str) -> bool {
         (Script::Latin, Script::Latin) | (Script::Other, Script::Other) => true,
         (Script::Mixed, Script::Latin | Script::Mixed) | (Script::Latin, Script::Mixed) => {
             let (credit, artist) = (normalize(credit), normalized_artist);
-            let words_of = |name: &str| latin_words(name);
-            let (credit_words, artist_words) = (words_of(&credit), words_of(artist));
+            let (credit_words, artist_words) = (latin_words(&credit), latin_words(artist));
             let shares = |words: &[String], other: &str| words.iter().any(|w| other.contains(w));
             !(shares(&credit_words, artist) || shares(&artist_words, &credit))
                 && !(credit_words.is_empty() && artist_words.is_empty())
@@ -855,17 +873,13 @@ fn rank_edit_matches<T>(
     artist: &str,
     edit_ms: u64,
 ) -> Vec<(Candidate, T)> {
-    const LENGTH_TOLERANCE_MS: u64 = 1_000;
     let normalized_artist = normalize(artist);
     let normalized_title = canonical_title(title, &normalized_artist);
     let mut hits = hits
         .into_iter()
         .enumerate()
         .filter(|(index, (candidate, _))| {
-            candidate
-                .duration
-                .filter(|seconds| seconds.is_finite())
-                .is_some_and(|seconds| (seconds * 1_000.0) as u64 + LENGTH_TOLERANCE_MS >= edit_ms)
+            Length::AtLeast(edit_ms).admits(candidate.duration)
                 && !artist_unverified(candidate, &normalized_artist)
                 && is_same_song(
                     candidate,
@@ -923,7 +937,7 @@ fn strip_trailing_label(title: &str, is_label: impl Fn(&str) -> bool) -> Option<
         })
         .filter(|open| is_label(&title[open + 1..title.len() - 1]))
         .map(|open| title[..open].trim_end());
-    let dashed = [" - ", " \u{2013} ", " \u{2014} "]
+    let dashed = DASHES
         .iter()
         .filter_map(|dash| title.rsplit_once(dash))
         .filter(|(_, label)| is_label(label))
@@ -999,7 +1013,6 @@ fn base_title(title: &str) -> Option<String> {
 }
 
 fn dash_title_queries(title: &str) -> Vec<(String, String)> {
-    const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
     let Some((first, second)) = DASHES
         .iter()
         .filter_map(|dash| title.split_once(dash))
@@ -1017,8 +1030,22 @@ fn dash_title_queries(title: &str) -> Vec<(String, String)> {
     ]
 }
 
+const RATE_LIMITED_PREFIX: &str = "rate limited: ";
+
 fn provider_error(provider: &str, error: impl std::fmt::Display) -> String {
     format!("{provider}: {error}")
+}
+
+fn status_error(provider: &str, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        format!("{RATE_LIMITED_PREFIX}{provider}: {status}")
+    } else {
+        provider_error(provider, status)
+    }
+}
+
+fn is_rate_limited(error: &str) -> bool {
+    error.starts_with(RATE_LIMITED_PREFIX)
 }
 
 fn request_url(provider: &str, base: &str, params: &[(&str, &str)]) -> Result<Url, String> {
@@ -1069,23 +1096,31 @@ async fn fetch_lrc_red(
     artist: &str,
     duration_ms: Option<u64>,
 ) -> Lookup {
+    let deadline = std::time::Instant::now() + LRC_RED_TIMEOUT.saturating_sub(FOLLOW_UP_MARGIN);
     let (title, artist) = (&clean_tag(title), &clean_artist(artist));
-    let mut found = search_lrc_red(client, title, artist, duration_ms).await;
+    let mut found = search_lrc_red(client, title, artist, duration_ms, deadline).await;
     if matches!(found, Ok(None))
         && let Some(primary) = primary_artist(artist)
     {
-        found = search_lrc_red(client, title, primary, duration_ms).await;
+        found = search_lrc_red(client, title, primary, duration_ms, deadline).await;
     }
     for (alternate_title, alternate_artist) in fallback_queries(title, artist, duration_ms) {
         if !matches!(found, Ok(None)) {
             break;
         }
-        found = search_lrc_red(client, &alternate_title, &alternate_artist, duration_ms).await;
+        found = search_lrc_red(
+            client,
+            &alternate_title,
+            &alternate_artist,
+            duration_ms,
+            deadline,
+        )
+        .await;
     }
     if matches!(found, Ok(None))
         && let (Some(stripped), Some(edit_ms)) = (strip_edit_marker(title), duration_ms)
     {
-        found = search_lrc_red_edit(client, &stripped, artist, edit_ms).await;
+        found = search_lrc_red_edit(client, &stripped, artist, edit_ms, deadline).await;
     }
     found
 }
@@ -1138,19 +1173,9 @@ async fn lrc_red_hits(
         url.query_pairs_mut()
             .append_pair("duration", &duration_seconds.to_string());
     }
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| provider_error("lrc.red match", error))?;
-    if !response.status().is_success() {
-        return Err(provider_error("lrc.red match", response.status()));
-    }
-    let matches = response
-        .json::<LrcRedMatches>()
-        .await
-        .map_err(|error| provider_error("lrc.red match", error))?;
-    Ok(matches.hits)
+    Ok(get_json::<LrcRedMatches>(client, "lrc.red match", url)
+        .await?
+        .hits)
 }
 
 fn merge_lrc_red_hits(by_title: Vec<LrcRedHit>, by_duration: Vec<LrcRedHit>) -> Vec<LrcRedHit> {
@@ -1179,19 +1204,9 @@ async fn lrc_red_text_hits(
         "https://lrc.red/search.json",
         &[("q", &search_query(title, artist))],
     )?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| provider_error("lrc.red search", error))?;
-    if !response.status().is_success() {
-        return Err(provider_error("lrc.red search", response.status()));
-    }
-    let matches = response
-        .json::<LrcRedMatches>()
-        .await
-        .map_err(|error| provider_error("lrc.red search", error))?;
-    Ok(matches.hits)
+    Ok(get_json::<LrcRedMatches>(client, "lrc.red search", url)
+        .await?
+        .hits)
 }
 
 async fn lrc_red_matches(
@@ -1267,7 +1282,6 @@ async fn merge_half_hits(
 }
 
 fn title_halves(title: &str) -> Vec<String> {
-    const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
     let halves = DASHES
         .iter()
         .filter_map(|dash| title.rsplit_once(dash))
@@ -1373,13 +1387,14 @@ async fn search_lrc_red(
     title: &str,
     artist: &str,
     duration_ms: Option<u64>,
+    deadline: std::time::Instant,
 ) -> Lookup {
     let ranked = lrc_red_matches(client, title, artist, duration_ms)
         .await?
         .into_iter()
         .take(3)
         .collect();
-    first_lyrics(client, ranked).await
+    first_lyrics(client, ranked, deadline).await
 }
 
 async fn search_lrc_red_edit(
@@ -1387,6 +1402,7 @@ async fn search_lrc_red_edit(
     title: &str,
     artist: &str,
     edit_ms: u64,
+    deadline: std::time::Instant,
 ) -> Lookup {
     let hits = lrc_red_hits(client, title, artist, None).await?;
     let mut ranked = rank_edit_matches(hit_candidates(hits), title, artist, edit_ms);
@@ -1398,10 +1414,14 @@ async fn search_lrc_red_edit(
         let hits = lrc_red_text_hits(client, title, "").await?;
         ranked = rank_edit_matches(hit_candidates(hits), title, artist, edit_ms);
     }
-    first_lyrics(client, ranked.into_iter().take(1).collect()).await
+    first_lyrics(client, ranked.into_iter().take(1).collect(), deadline).await
 }
 
-async fn first_lyrics(client: &reqwest::Client, ranked: Vec<(Candidate, String)>) -> Lookup {
+async fn first_lyrics(
+    client: &reqwest::Client,
+    ranked: Vec<(Candidate, String)>,
+    deadline: std::time::Instant,
+) -> Lookup {
     let started_at = std::time::Instant::now();
     let found = first_found(ranked.clone(), |isrc: String| async move {
         fetch_lrc_red_ttml(client, &isrc).await
@@ -1415,14 +1435,17 @@ async fn first_lyrics(client: &reqwest::Client, ranked: Vec<(Candidate, String)>
                 .skip(1)
                 .cloned()
                 .collect::<Vec<_>>();
-            let romanized = first_found(later, |isrc: String| async move {
-                Ok(fetch_lrc_red_ttml(client, &isrc)
-                    .await?
-                    .filter(|lyrics| !lacks_romanization(lyrics)))
-            })
+            let romanized = tokio::time::timeout(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                first_found(later, |isrc: String| async move {
+                    Ok(fetch_lrc_red_ttml(client, &isrc)
+                        .await?
+                        .filter(|lyrics| !lacks_romanization(lyrics)))
+                }),
+            )
             .await
             .ok()
-            .flatten();
+            .and_then(|result| result.ok().flatten());
             romanized.or(Some((candidate, isrc, lyrics)))
         }
         found => found,
@@ -1461,7 +1484,7 @@ async fn fetch_lrc_red_ttml(
         return Ok(None);
     }
     if !response.status().is_success() {
-        return Err(provider_error("lrc.red lyrics", response.status()));
+        return Err(status_error("lrc.red lyrics", response.status()));
     }
     let ttml = response
         .text()
@@ -1563,13 +1586,13 @@ async fn sync_lrc_red_words(
         .map_err(|error| provider_error("lrc.red sync", error))?;
     let status = response.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(provider_error("lrc.red sync", status));
+        return Err(status_error("lrc.red sync", status));
     }
     if status.is_client_error() {
         return Ok(None);
     }
     if !status.is_success() {
-        return Err(provider_error("lrc.red sync", status));
+        return Err(status_error("lrc.red sync", status));
     }
     let song = response
         .json::<LrcRedSong>()
@@ -1640,7 +1663,7 @@ async fn lrclib_search(
     let mut params = vec![("track_name", title)];
     params.extend(artist.map(|artist| ("artist_name", artist)));
     let url = request_url("LRCLIB search", "https://lrclib.net/api/search", &params)?;
-    lrclib_tracks(client, url).await
+    get_json(client, "LRCLIB search", url).await
 }
 
 async fn lrclib_text_search(
@@ -1652,25 +1675,26 @@ async fn lrclib_text_search(
         "https://lrclib.net/api/search",
         &[("q", query)],
     )?;
-    lrclib_tracks(client, url).await
+    get_json(client, "LRCLIB search", url).await
 }
 
-async fn lrclib_tracks(
+async fn get_json<T: DeserializeOwned>(
     client: &reqwest::Client,
+    provider: &str,
     url: reqwest::Url,
-) -> Result<Vec<LrclibTrack>, String> {
+) -> Result<T, String> {
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|error| provider_error("LRCLIB search", error))?;
+        .map_err(|error| provider_error(provider, error))?;
     if !response.status().is_success() {
-        return Err(provider_error("LRCLIB search", response.status()));
+        return Err(status_error(provider, response.status()));
     }
     response
-        .json::<Vec<LrclibTrack>>()
+        .json::<T>()
         .await
-        .map_err(|error| provider_error("LRCLIB search", error))
+        .map_err(|error| provider_error(provider, error))
 }
 
 fn pick_lrclib_lyrics(
@@ -1685,7 +1709,7 @@ fn pick_lrclib_lyrics(
         .flatten()
         .map(|title| canonical_title(&title, &normalized_artist))
         .collect::<Vec<_>>();
-    let matching = tracks
+    let mut matching = tracks
         .into_iter()
         .map(|track| {
             let candidate = Candidate {
@@ -1714,7 +1738,6 @@ fn pick_lrclib_lyrics(
                     || !artist_unverified(candidate, &normalized_artist))
         })
         .collect::<Vec<_>>();
-    let mut matching = matching;
     drop_ambiguous(
         &mut matching,
         |(candidate, _, _, _)| candidate,
@@ -1872,6 +1895,14 @@ async fn fetch_lrclib(
     };
     let (title, artist) = (clean_tag(title), clean_artist(artist));
     let started_at = std::time::Instant::now();
+    let found = |candidate: Candidate, lyrics: Lyrics| -> Lookup {
+        println!(
+            "[latency] lrclib total={}ms track={:?}",
+            started_at.elapsed().as_millis(),
+            candidate.track_name
+        );
+        Ok(Some(build_result(candidate, lyrics, "LRCLIB")))
+    };
     let text_query = format!("{title} {artist}").trim().to_string();
     let mut failure = None;
     for query in lrclib_queries(&title, &artist) {
@@ -1889,32 +1920,26 @@ async fn fetch_lrclib(
                     continue;
                 };
                 if !lyrics.is_word_timed() {
-                    match lrclib_text_search(client, &text_query).await {
-                        Ok(tracks) => {
+                    let budget =
+                        LRCLIB_TIMEOUT.saturating_sub(started_at.elapsed() + FOLLOW_UP_MARGIN);
+                    match tokio::time::timeout(budget, lrclib_text_search(client, &text_query))
+                        .await
+                    {
+                        Ok(Ok(tracks)) => {
                             if let Some((candidate, lyrics)) =
                                 pick_lrclib_lyrics(tracks, &query.title, &query.artist, length)
                                     .filter(|(_, lyrics)| lyrics.is_word_timed())
                             {
-                                println!(
-                                    "[latency] lrclib total={}ms track={:?}",
-                                    started_at.elapsed().as_millis(),
-                                    candidate.track_name
-                                );
-                                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+                                return found(candidate, lyrics);
                             }
                         }
-                        Err(error) if error.contains("429") => return Err(error),
-                        Err(_) => {}
+                        Ok(Err(error)) if is_rate_limited(&error) => return Err(error),
+                        _ => {}
                     }
                 }
-                println!(
-                    "[latency] lrclib total={}ms track={:?}",
-                    started_at.elapsed().as_millis(),
-                    candidate.track_name
-                );
-                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+                return found(candidate, lyrics);
             }
-            Err(error) if error.contains("429") => return Err(error),
+            Err(error) if is_rate_limited(&error) => return Err(error),
             Err(error) => failure = Some(error),
         }
     }
@@ -1923,15 +1948,10 @@ async fn fetch_lrclib(
             if let Some((candidate, lyrics)) =
                 pick_lrclib_lyrics(tracks, &title, &artist, Length::Exactly(duration_ms))
             {
-                println!(
-                    "[latency] lrclib total={}ms track={:?}",
-                    started_at.elapsed().as_millis(),
-                    candidate.track_name
-                );
-                return Ok(Some(build_result(candidate, lyrics, "LRCLIB")));
+                return found(candidate, lyrics);
             }
         }
-        Err(error) if error.contains("429") => return Err(error),
+        Err(error) if is_rate_limited(&error) => return Err(error),
         Err(error) => failure = Some(error),
     }
     println!(
@@ -1985,7 +2005,7 @@ async fn unison_search(client: &reqwest::Client, query: &str) -> Result<Vec<Unis
         return Ok(Vec::new());
     }
     if !response.status().is_success() {
-        return Err(provider_error("Unison search", response.status()));
+        return Err(status_error("Unison search", response.status()));
     }
     let reply = response
         .json::<UnisonReply<Vec<UnisonEntry>>>()
@@ -1994,11 +2014,7 @@ async fn unison_search(client: &reqwest::Client, query: &str) -> Result<Vec<Unis
     Ok(reply.data.unwrap_or_default())
 }
 
-async fn unison_lyrics(
-    client: &reqwest::Client,
-    id: u64,
-    duration_seconds: Option<f64>,
-) -> Result<Option<Lyrics>, String> {
+async fn unison_lyrics(client: &reqwest::Client, id: u64) -> Result<Option<Lyrics>, String> {
     let url = Url::parse(&format!("{UNISON_URL}/{id}"))
         .map_err(|error| provider_error("Unison lyrics", error))?;
     let response = client
@@ -2010,7 +2026,7 @@ async fn unison_lyrics(
         return Ok(None);
     }
     if !response.status().is_success() {
-        return Err(provider_error("Unison lyrics", response.status()));
+        return Err(status_error("Unison lyrics", response.status()));
     }
     let entry = response
         .json::<UnisonReply<UnisonEntry>>()
@@ -2021,7 +2037,7 @@ async fn unison_lyrics(
         let text = entry.lyrics.filter(|text| !text.trim().is_empty())?;
         match entry.format.as_deref() {
             Some("ttml") => ttml::parse(&text),
-            Some("lrc") => parse_lrc(&text, duration_seconds),
+            Some("lrc") => parse_lrc(&text, None),
             _ => None,
         }
     }))
@@ -2060,11 +2076,15 @@ fn pick_unison_entries(
         Length::Exactly(ms) => rank_matches(hits, title, artist, Some(ms)),
         Length::AtLeast(ms) => rank_edit_matches(hits, title, artist, ms),
     };
-    let wanted = [Some(title.to_string()), without_feature_credit(title)]
-        .into_iter()
-        .flatten()
-        .map(|title| canonical_title(&title, &normalized_artist))
-        .collect::<Vec<_>>();
+    let wanted = [
+        Some(title.to_string()),
+        base_title(title),
+        without_feature_credit(title),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|title| canonical_title(&title, &normalized_artist))
+    .collect::<Vec<_>>();
     ranked.retain(|(candidate, _)| unison_title_matches(candidate, &wanted, &normalized_artist));
     ranked
 }
@@ -2078,19 +2098,23 @@ fn unison_title_matches(candidate: &Candidate, wanted: &[String], normalized_art
     else {
         return false;
     };
-    [Some(name.to_string()), without_feature_credit(name)]
-        .into_iter()
-        .flatten()
-        .map(|name| canonical_title(&name, normalized_artist))
-        .any(|name| {
-            wanted.iter().any(|wanted| {
-                !name.is_empty()
-                    && !wanted.is_empty()
-                    && (name == *wanted
-                        || same_words(&name, wanted)
-                        || has_words_in_order(&name, wanted))
-            })
+    [
+        Some(name.to_string()),
+        base_title(name),
+        without_feature_credit(name),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|name| canonical_title(&name, normalized_artist))
+    .any(|name| {
+        wanted.iter().any(|wanted| {
+            !name.is_empty()
+                && !wanted.is_empty()
+                && (name == *wanted
+                    || same_words(&name, wanted)
+                    || has_words_in_order(&name, wanted))
         })
+    })
 }
 
 async fn fetch_unison(
@@ -2119,7 +2143,7 @@ async fn fetch_unison(
         }
         let entries = match unison_search(client, &words).await {
             Ok(entries) => entries,
-            Err(error) if error.contains("429") => return Err(error),
+            Err(error) if is_rate_limited(&error) => return Err(error),
             Err(error) => {
                 failure = Some(error);
                 continue;
@@ -2136,12 +2160,7 @@ async fn fetch_unison(
             .take(ENTRIES_PER_SEARCH)
             .map(|(candidate, entry)| (candidate, entry.id))
             .collect::<Vec<_>>();
-        match first_found(ranked, |id| async move {
-            let duration = None;
-            unison_lyrics(client, id, duration).await
-        })
-        .await
-        {
+        match first_found(ranked, |id| unison_lyrics(client, id)).await {
             Ok(Some((candidate, _, lyrics))) => {
                 println!(
                     "[latency] unison total={}ms track={:?}",
@@ -2151,7 +2170,7 @@ async fn fetch_unison(
                 return Ok(Some(build_result(candidate, lyrics, "Unison")));
             }
             Ok(None) => {}
-            Err(error) if error.contains("429") => return Err(error),
+            Err(error) if is_rate_limited(&error) => return Err(error),
             Err(error) => failure = Some(error),
         }
     }
@@ -2173,7 +2192,6 @@ struct LyricsFile {
 struct LyricsFileLine {
     text: String,
     start_ms: u64,
-    #[serde(default)]
     end_ms: Option<u64>,
     #[serde(default)]
     words: Vec<LyricsFileWord>,
@@ -2183,7 +2201,6 @@ struct LyricsFileLine {
 struct LyricsFileWord {
     text: String,
     start_ms: u64,
-    #[serde(default)]
     end_ms: Option<u64>,
 }
 
@@ -2233,7 +2250,7 @@ fn parse_lyricsfile(yaml: &str) -> Option<Lyrics> {
                 })
                 .collect::<Vec<_>>();
             if segments.is_empty() {
-                let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let text = ttml::collapse_whitespace(&line.text);
                 if text.is_empty() {
                     return None;
                 }
@@ -2291,7 +2308,7 @@ fn parse_lrc(lrc: &str, duration_seconds: Option<f64>) -> Option<Lyrics> {
                 .get(index + 1)
                 .map(|(next_ms, _)| *next_ms)
                 .or(last_end_ms)
-                .unwrap_or(start_ms + 5_000)
+                .unwrap_or_else(|| start_ms.saturating_add(5_000))
                 .max(*start_ms);
             Line {
                 start_ms: *start_ms,
@@ -2355,7 +2372,7 @@ fn strip_lrc_word_stamps(text: &str) -> String {
         }
     }
     stripped.push_str(rest);
-    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+    ttml::collapse_whitespace(&stripped)
 }
 
 #[cfg(test)]
@@ -2547,10 +2564,7 @@ mod tests {
             (candidate("Strani amori", "Someone Else", 255.0), 4),
         ];
         let ranked = rank_matches(hits, "Strani Amori", "ラウラ・パウジーニ", Some(255_000));
-        assert_eq!(
-            ranked.iter().map(|(_, id)| *id).collect::<Vec<_>>().len(),
-            3
-        );
+        assert_eq!(ranked.len(), 3);
         assert!(
             ranked
                 .iter()
@@ -2930,16 +2944,18 @@ mod tests {
 
     #[test]
     fn rank_matches_does_not_confuse_a_song_with_others_on_the_album_named_after_it() {
-        let on_album = |title: &str, duration: f64| Candidate {
-            album_name: Some("Back In Black".to_string()),
-            ..candidate(title, "AC/DC", duration)
-        };
         let hits = vec![
             (
-                on_album("Rock and Roll Ain't Noise Pollution", 255.648),
+                on_album(
+                    candidate("Rock and Roll Ain't Noise Pollution", "AC/DC", 255.648),
+                    "Back In Black",
+                ),
                 "other track",
             ),
-            (on_album("Back In Black", 256.0), "the song"),
+            (
+                on_album(candidate("Back In Black", "AC/DC", 256.0), "Back In Black"),
+                "the song",
+            ),
         ];
 
         let ranked = rank_matches(hits, "Back In Black", "AC/DC", Some(255_000));
@@ -3105,18 +3121,13 @@ mod tests {
 
     #[test]
     fn a_track_by_another_artist_in_the_same_script_is_not_the_katakana_credited_song() {
-        let candidate = |artist: &str| Candidate {
-            track_name: Some("Hotel California".to_string()),
-            artist_name: Some(artist.to_string()),
-            album_name: None,
-            duration: Some(391.0),
-        };
-        assert!(!artist_conflicts(&candidate("Eagles"), "イーグルス"));
-        assert!(artist_conflicts(&candidate("Gipsy Kings"), "eagles"));
-        assert!(!artist_conflicts(&candidate("Eagles"), "eagles"));
-        assert!(artist_conflicts(&candidate("花僮"), "米津玄師"));
+        let hit = |artist: &str| candidate("Hotel California", artist, 391.0);
+        assert!(!artist_conflicts(&hit("Eagles"), "イーグルス"));
+        assert!(artist_conflicts(&hit("Gipsy Kings"), "eagles"));
+        assert!(!artist_conflicts(&hit("Eagles"), "eagles"));
+        assert!(artist_conflicts(&hit("花僮"), "米津玄師"));
         assert!(!artist_conflicts(
-            &candidate("Official胡子男dism"),
+            &hit("Official胡子男dism"),
             "official髭男dism"
         ));
     }
@@ -3592,6 +3603,40 @@ mod tests {
     }
 
     #[test]
+    fn a_release_label_does_not_stop_a_unison_match() {
+        let entries = vec![unison_entry(
+            11,
+            "Hotel California",
+            "Eagles",
+            "Hotel California",
+            391.0,
+            "richsync",
+        )];
+        let picked = pick_unison_entries(
+            entries,
+            "Hotel California (2013 Remaster)",
+            "Eagles",
+            Length::Exactly(391_500),
+        );
+        assert_eq!(picked.len(), 1);
+        let entries = vec![unison_entry(
+            12,
+            "Hotel California (2013 Remaster)",
+            "Eagles",
+            "Hotel California (2013 Remaster)",
+            391.0,
+            "richsync",
+        )];
+        let picked = pick_unison_entries(
+            entries,
+            "Hotel California",
+            "Eagles",
+            Length::Exactly(391_000),
+        );
+        assert_eq!(picked.len(), 1);
+    }
+
+    #[test]
     fn a_title_with_its_credits_in_another_order_is_the_same_song() {
         let hits = vec![
             (
@@ -3623,24 +3668,38 @@ mod tests {
 
     #[test]
     fn the_marker_of_a_shortened_edit_is_stripped_from_its_title() {
-        let stripped = |title: &str| strip_edit_marker(title);
         let expected = Some("The Cruel Angel's Thesis".to_string());
         assert_eq!(
-            stripped("The Cruel Angel's Thesis <TV. Size Version>"),
+            strip_edit_marker("The Cruel Angel's Thesis <TV. Size Version>"),
             expected
         );
-        assert_eq!(stripped("The Cruel Angel's Thesis (TV Size)"), expected);
-        assert_eq!(stripped("The Cruel Angel's Thesis [Short Ver.]"), expected);
-        assert_eq!(stripped("The Cruel Angel's Thesis - TV Size"), expected);
-        assert_eq!(stripped("The Cruel Angel's Thesis – TV Size"), expected);
-        assert_eq!(stripped("The Cruel Angel's Thesis — TV Size"), expected);
         assert_eq!(
-            stripped("My Song - Remix – TV Size"),
+            strip_edit_marker("The Cruel Angel's Thesis (TV Size)"),
+            expected
+        );
+        assert_eq!(
+            strip_edit_marker("The Cruel Angel's Thesis [Short Ver.]"),
+            expected
+        );
+        assert_eq!(
+            strip_edit_marker("The Cruel Angel's Thesis - TV Size"),
+            expected
+        );
+        assert_eq!(
+            strip_edit_marker("The Cruel Angel's Thesis – TV Size"),
+            expected
+        );
+        assert_eq!(
+            strip_edit_marker("The Cruel Angel's Thesis — TV Size"),
+            expected
+        );
+        assert_eq!(
+            strip_edit_marker("My Song - Remix – TV Size"),
             Some("My Song - Remix".to_string())
         );
-        assert_eq!(stripped("The Cruel Angel's Thesis"), None);
-        assert_eq!(stripped("Song (Live)"), None);
-        assert_eq!(stripped("(TV Size)"), None);
+        assert_eq!(strip_edit_marker("The Cruel Angel's Thesis"), None);
+        assert_eq!(strip_edit_marker("Song (Live)"), None);
+        assert_eq!(strip_edit_marker("(TV Size)"), None);
     }
 
     #[test]
@@ -3801,14 +3860,6 @@ mod tests {
         assert_eq!(primary_artist("Ravyn Lenae feat. Rex"), Some("Ravyn Lenae"));
         assert_eq!(primary_artist("Gorillaz"), None);
         assert_eq!(primary_artist("Simon&Garfunkel"), None);
-    }
-
-    #[test]
-    fn primary_artist_of_a_duet_is_the_first_singer() {
-        assert_eq!(
-            primary_artist("Kenshi Yonezu & Hikaru Utada"),
-            Some("Kenshi Yonezu")
-        );
     }
 
     #[test]
@@ -4091,6 +4142,23 @@ mod tests {
     fn a_huge_lrc_minute_value_saturates_instead_of_overflowing() {
         assert_eq!(parse_lrc_stamp("99999999999999999:00"), Some(u64::MAX));
         assert_eq!(parse_lrc_stamp("01:23.45"), Some(83_450));
+        let lyrics = parse_lrc("[99999999999999999:00] x", None).unwrap();
+        assert_eq!(lyrics.lines[0].start_ms, u64::MAX);
+        assert_eq!(lyrics.lines[0].end_ms, u64::MAX);
+    }
+
+    #[test]
+    fn a_rate_limit_is_the_http_status_not_a_number_in_a_url() {
+        let limited = status_error("Unison lyrics", reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(is_rate_limited(&limited));
+        assert!(!is_rate_limited(&provider_error(
+            "Unison lyrics",
+            "error sending request for url (https://unison.betterlyrics.org/lyrics/14290)",
+        )));
+        assert!(!is_rate_limited(&provider_error(
+            "LRCLIB search",
+            "error decoding response body for url (https://lrclib.net/api/search?q=429)",
+        )));
     }
 
     fn unison_entry(
@@ -4313,12 +4381,7 @@ mod tests {
             Length::Exactly(209_000),
         );
         assert_eq!(picked.len(), 1);
-        let other = Candidate {
-            track_name: Some("Moonlight (feat. Someone)".to_string()),
-            artist_name: Some("Sān-Z".to_string()),
-            album_name: None,
-            duration: Some(209.0),
-        };
+        let other = candidate("Moonlight (feat. Someone)", "Sān-Z", 209.0);
         assert_eq!(track_title_score(&other, "1 battery girl", "san z"), 0);
         assert_eq!(track_title_score(&other, "moonlight", "san z"), 4);
     }

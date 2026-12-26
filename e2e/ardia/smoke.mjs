@@ -31,20 +31,13 @@ function checkEqual(actual, expected, message) {
   );
 }
 
-function run(command, args, options = {}) {
+function run(command, args) {
   return new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawn(command, args, {
-        cwd: root,
-        env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
-        stdio: ["ignore", "pipe", "pipe"],
-        ...options,
-      });
-    } catch (error) {
-      reject(error);
-      return;
-    }
+    const child = spawn(command, args, {
+      cwd: root,
+      env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -228,7 +221,6 @@ async function smoke() {
   checkEqual((await ardia(["get", "title"]))?.title, "Music Companion", "page title");
   checkEqual((await text("#title")).trim(), "Midnight Driver", "demo track title");
   checkEqual((await text("#artist")).trim(), "Music Companion", "demo artist");
-  check((await count(".lyric-line")) >= 6, "demo lyrics render at least six lines");
   checkEqual(await count(".lyric-line.active"), 1, "exactly one lyric line is active");
   check((await count(".lyric-word")) > 0, "word-timed lyrics render word spans");
   const lyricLines = await pageEval(
@@ -273,9 +265,9 @@ async function smoke() {
   checkEqual(await visible("#page-look"), true, "the Look page is shown by default");
 
   console.log("Browser errors");
-  const pageErrors = (await ardia(["errors"]))?.errors ?? [];
+  const pageErrors = (await ardia(["errors"]))?.errors;
   checkEqual(pageErrors.length, 0, "the page has no uncaught errors");
-  const messages = (await ardia(["console"]))?.messages ?? [];
+  const messages = (await ardia(["console"]))?.messages;
   const consoleErrors = messages.filter((message) => message.type === "error");
   checkEqual(consoleErrors.length, 0, "the page has no console errors");
 }

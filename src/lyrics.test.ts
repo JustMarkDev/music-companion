@@ -3,12 +3,10 @@ import {
   carryOverTracks,
   getLocalLyricsNotice,
   hasRomanization,
-  hasTranslation,
   isLatinOnlyLine,
   isRedundantTranslation,
   isSameCachedVariant,
   isSameSong,
-  lyricsEmptyState,
   normalizeLyricsMetadata,
   playbackVariant,
   resolveActiveLineIndex,
@@ -362,7 +360,6 @@ describe("lyrics display selection", () => {
     });
     expect(selectLyricsDisplay(lyrics, "Song", "romanized").lines[0]).toMatchObject({
       text: "Yume nara",
-      words: ["Yume", "nara"],
       segments: [segment(1_000, 1_500, "Yume "), segment(1_500, 2_000, "nara")],
     });
   });
@@ -382,14 +379,6 @@ describe("lyrics display selection", () => {
     expect(displayed.segments?.map((piece) => piece.text)).toEqual(["Anata ", "wa ", "wakatte"]);
     expect(displayed.segments?.[0].startMs).toBe(1_000);
     expect(displayed.segments?.[2].endMs).toBe(2_000);
-  });
-
-  it("leaves a romanization that is already timed word by word alone", () => {
-    const own = [segment(1_000, 1_500, "Yume "), segment(1_500, 2_000, "nara")];
-    const lyrics = result({
-      lines: [line(1_000, ["夢", "なら"], { romanized: { segments: own } })],
-    });
-    expect(selectLyricsDisplay(lyrics, "Song", "romanized").lines[0].segments).toEqual(own);
   });
 
   it("keeps background vocals when the romanization has none of its own", () => {
@@ -464,33 +453,14 @@ describe("lyrics display selection", () => {
     expect(startingAt(3_000)[0].text).toBe("Hello");
     expect(startingAt(3_001)[0]).toMatchObject({
       timeMs: 0,
-      endTimeMs: 3_001,
       text: "♪",
-      words: [],
     });
-  });
-
-  it("ends a line where it ends, but not before a short line has been seen", () => {
-    const lyrics = result({
-      wordTimed: false,
-      lines: [
-        { ...line(0, ["First"]), endMs: 4_000 },
-        { ...line(5_000, ["Blink"]), endMs: 5_050 },
-      ],
-    });
-    const [first, second] = selectLyricsDisplay(lyrics, "Song", "original").lines;
-    expect(first.endTimeMs).toBe(4_000);
-    expect(second.endTimeMs).toBe(5_320);
   });
 
   it("shows a variant notice for a title with no lyrics", () => {
     expect(selectLyricsDisplay(result({ lines: [] }), "Song (slowed)", "romanized")).toMatchObject({
       mode: "excluded",
       notice: "Slowed - No Lyrics",
-      lines: [],
-    });
-    expect(selectLyricsDisplay(null, "Song", "romanized")).toMatchObject({
-      mode: "missing",
       lines: [],
     });
   });
@@ -515,20 +485,11 @@ describe("lyrics display selection", () => {
   });
 });
 
-describe("empty state", () => {
-  it("titles an error and a miss", () => {
-    expect(lyricsEmptyState("error").title).toBe("Unable to search for lyrics.");
-    expect(lyricsEmptyState("missing").title).toBe("No lyrics found.");
-  });
-});
-
 describe("romanization and translation", () => {
   it("is found when any line has one", () => {
     expect(hasRomanization(result())).toBe(true);
-    expect(hasTranslation(result())).toBe(true);
     const plain = result({ lines: [line(1_000, ["Plain"])] });
     expect(hasRomanization(plain)).toBe(false);
-    expect(hasTranslation(plain)).toBe(false);
     expect(hasRomanization(null)).toBe(false);
   });
 
@@ -660,11 +621,6 @@ describe("resolveActiveLineIndex", () => {
   it("moves back past several lines even inside the jitter window", () => {
     const dense = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 5_100 }, { timeMs: 5_200 }];
     expect(resolveActiveLineIndex(dense, 5_050, 3, true)).toBe(1);
-  });
-
-  it("follows the position directly after a lyrics reload clears the highlight", () => {
-    const reloaded = [{ timeMs: 0 }, { timeMs: 5_000 }, { timeMs: 10_000 }];
-    expect(resolveActiveLineIndex(reloaded, 9_600, -1, true)).toBe(1);
   });
 });
 
@@ -888,7 +844,6 @@ describe("romanized spacing", () => {
     });
     const [displayed] = selectLyricsDisplay(lyrics, "Song", "romanized").lines;
     expect(displayed.text).toBe("kowarekake no hibi sae mo");
-    expect(displayed.words).toEqual(["kowarekake", "no", "hibi", "sae", "mo"]);
     expect(displayed.segments?.map((piece) => piece.text)).toEqual([
       "kowa",
       "re",

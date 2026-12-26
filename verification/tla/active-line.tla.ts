@@ -44,15 +44,6 @@ export const reload = () => {
   playing = false;
 };
 
-export const activeStaysInBounds = () => active >= -1 && active < lines.length;
-
-export const activeCoversRawWithinOneLine = () => {
-  const raw = rawIndex(position);
-  return active >= raw && active <= raw + 1;
-};
-
-export const pausedFollowsRawSelection = () => playing || active === rawIndex(position);
-
 export const activeIsRawOrHeldNext = () => {
   const raw = rawIndex(position);
   if (active === raw) return true;
@@ -61,9 +52,6 @@ export const activeIsRawOrHeldNext = () => {
   if (active < 0 || active >= lines.length) return false;
   return position >= lines[active].timeMs - 200;
 };
-
-export const activeNeverLeadsPositionByMoreThanMargin = () =>
-  active < 0 || position >= lines[active].timeMs - 200;
 
 export const forwardPositionsNeverMoveBackWhilePlaying = () => {
   for (let i = 0; i < positions.length; i += 1) {

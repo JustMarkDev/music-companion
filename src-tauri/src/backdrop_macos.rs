@@ -10,7 +10,7 @@ pub fn apply(window: &WebviewWindow, intensity: u8, material: &str) -> Result<()
     let config = LiquidGlassConfig {
         enabled: intensity > 0,
         corner_radius: OVERLAY_CORNER_RADIUS,
-        tint_color: tint_for(intensity),
+        tint_color: Some(tint_for(intensity)),
         variant: variant_for(material),
     };
 
@@ -87,12 +87,8 @@ fn variant_for(material: &str) -> GlassMaterialVariant {
     }
 }
 
-fn tint_for(intensity: u8) -> Option<String> {
-    if intensity == 0 {
-        return None;
-    }
-
-    Some(format!("#000000{:02X}", intensity.min(100)))
+fn tint_for(intensity: u8) -> String {
+    format!("#000000{intensity:02X}")
 }
 
 #[cfg(test)]
@@ -108,13 +104,7 @@ mod tests {
 
     #[test]
     fn uses_the_blur_intensity_as_the_tint_alpha_like_windows() {
-        assert_eq!(tint_for(0), None);
-        assert_eq!(tint_for(100).as_deref(), Some("#00000064"));
-        assert_eq!(tint_for(50).as_deref(), Some("#00000032"));
-    }
-
-    #[test]
-    fn clamps_an_out_of_range_intensity() {
-        assert_eq!(tint_for(200).as_deref(), Some("#00000064"));
+        assert_eq!(tint_for(100), "#00000064");
+        assert_eq!(tint_for(50), "#00000032");
     }
 }

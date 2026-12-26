@@ -10,14 +10,14 @@ const MAX_LOADED_RESULTS = 64;
 
 type StorageAdapter = Pick<Storage, "removeItem">;
 
-export type IndexRecord = {
+type IndexRecord = {
   id: number;
   variant: PlaybackVariant;
   cachedAt: number;
   wordSyncAttempted?: boolean;
 };
 
-export type LyricsStore = {
+type LyricsStore = {
   readIndex(): Promise<IndexRecord[]>;
   readResult(id: number): Promise<LyricsResult | undefined>;
   write(record: IndexRecord, result: LyricsResult): Promise<void>;
@@ -26,7 +26,7 @@ export type LyricsStore = {
   clear(): Promise<void>;
 };
 
-export type PutOptions = { wordSyncAttempted?: boolean };
+type PutOptions = { wordSyncAttempted?: boolean };
 
 type CacheEntry = IndexRecord & {
   result: LyricsResult | null | undefined;
@@ -40,7 +40,6 @@ export class LyricsCache {
   private nextId = 1;
   private loading: Promise<void> | null = null;
   private writes: Promise<void> = Promise.resolve();
-  private failedWrites = 0;
 
   constructor(
     private readonly store: LyricsStore,
@@ -108,12 +107,7 @@ export class LyricsCache {
 
   async forget(variant: PlaybackVariant) {
     await this.ensureLoaded();
-    const matching = (this.entriesByMetadataKey.get(variant.metadataKey) ?? []).filter((entry) =>
-      isSameCachedVariant(entry.variant, variant),
-    );
-    if (matching.length === 0) return;
-    this.generation += 1;
-    for (const entry of matching) this.drop(entry);
+    if (this.removeMatching(variant) > 0) this.generation += 1;
   }
 
   async clear() {
@@ -140,26 +134,22 @@ export class LyricsCache {
       const records = await this.store.readIndex();
       if (generation !== this.generation) return;
       for (const record of records.filter(isIndexRecord).sort((a, b) => a.id - b.id)) {
-        this.entries.push({ ...record, result: undefined });
+        const entry: CacheEntry = { ...record, result: undefined };
+        this.entries.push(entry);
+        this.addToIndex(entry);
         this.nextId = Math.max(this.nextId, record.id + 1);
       }
-      this.rebuildIndex();
     } catch (error) {
       console.warn("Unable to read the lyrics cache", error);
     }
   }
 
-  private put(
-    variant: PlaybackVariant,
-    result: LyricsResult | null,
-    options: PutOptions,
-    cachedAt = this.now(),
-  ) {
+  private put(variant: PlaybackVariant, result: LyricsResult | null, options: PutOptions) {
     this.removeMatching(variant);
     const entry: CacheEntry = {
       id: this.nextId++,
       variant,
-      cachedAt,
+      cachedAt: this.now(),
       result,
       ...(options.wordSyncAttempted ? { wordSyncAttempted: true } : {}),
     };
@@ -178,6 +168,7 @@ export class LyricsCache {
       isSameCachedVariant(entry.variant, variant),
     );
     for (const entry of removed) this.drop(entry);
+    return removed.length;
   }
 
   private trimToLimit() {
@@ -221,7 +212,6 @@ export class LyricsCache {
 
   private enqueue(operation: () => Promise<void>) {
     this.writes = this.writes.then(operation).catch((error) => {
-      this.failedWrites += 1;
       console.warn("Unable to update the lyrics cache", error);
     });
     return this.writes;
@@ -249,13 +239,6 @@ export class LyricsCache {
     }
 
     return best;
-  }
-
-  private rebuildIndex() {
-    this.entriesByMetadataKey.clear();
-    for (const entry of this.entries) {
-      this.addToIndex(entry);
-    }
   }
 
   private addToIndex(entry: CacheEntry) {
@@ -312,7 +295,7 @@ const DATABASE_VERSION = 2;
 const INDEX_STORE = "lyrics-index";
 const RESULT_STORE = "lyrics-results";
 
-export class IndexedDbLyricsStore implements LyricsStore {
+class IndexedDbLyricsStore implements LyricsStore {
   private database: Promise<IDBDatabase> | null = null;
 
   readIndex() {
@@ -368,9 +351,6 @@ export class IndexedDbLyricsStore implements LyricsStore {
         if (event.oldVersion < 1) {
           request.result.createObjectStore(INDEX_STORE, { keyPath: "id" });
           request.result.createObjectStore(RESULT_STORE);
-        } else if (event.oldVersion < 2) {
-          request.transaction!.objectStore(INDEX_STORE).clear();
-          request.transaction!.objectStore(RESULT_STORE).clear();
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -399,9 +379,7 @@ export class IndexedDbLyricsStore implements LyricsStore {
 }
 
 export function createLyricsCache(obsoleteStorage: StorageAdapter | null) {
-  const store =
-    typeof indexedDB === "undefined" ? new MemoryLyricsStore() : new IndexedDbLyricsStore();
-  return new LyricsCache(store, obsoleteStorage);
+  return new LyricsCache(new IndexedDbLyricsStore(), obsoleteStorage);
 }
 
 export const CACHE_APP_VERSION_STORAGE_KEY = "music-companion-lyrics-cache-app-version";
