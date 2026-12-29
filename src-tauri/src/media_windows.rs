@@ -275,7 +275,7 @@ pub fn current_media_state() -> windows::core::Result<MediaState> {
     let last_updated_ticks = timeline.LastUpdatedTime()?.ticks();
     let position_ms = current_timeline_position(
         timeline_position_ms,
-        (last_updated_ticks > 0).then(|| last_updated_ticks as u64 / 10_000),
+        (last_updated_ticks > 0).then_some(last_updated_ticks as u64 / 10_000),
         unix_now_ms().saturating_add(WINDOWS_EPOCH_OFFSET_MS),
         playback_rate.unwrap_or(1.0),
         status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
