@@ -35,9 +35,9 @@
     "@anomaly/tear": "^0.4.0",
     "@tauri-apps/cli": "^2.13.1",
     "tla": "0.0.25",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000",
-    "vite-plus": "1.11.0"
+    "vite-plus": "1.12.0"
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
